@@ -989,7 +989,7 @@
 +					if err != nil {
 +						return nil, err
 +					}
-+					_, quicConn, err := common.DialQuic(ctx, t.addr, t.DialOptions(), t.dialer, tlsConfig, qc, true)
++					_, quicConn, err := common.DialQuic(ctx, t.addr, t.DialOptions(), t.dialer, tlsConfig, qc, common.DialQuicOption{Early: true})
 +					if err != nil {
 +						return nil, err
 +					}
@@ -1178,7 +1178,7 @@
 +						if err != nil {
 +							return nil, err
 +						}
-+						_, quicConn, err := common.DialQuic(ctx, downloadAddr, t.DialOptions(), t.dialer, tlsConfig, qc, true)
++						_, quicConn, err := common.DialQuic(ctx, downloadAddr, t.DialOptions(), t.dialer, tlsConfig, qc, common.DialQuicOption{Early: true})
 +						if err != nil {
 +							return nil, err
 +						}

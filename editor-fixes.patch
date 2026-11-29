@@ -3832,11 +3832,21 @@ diff -ruN a/lib/views/profiles/edit.dart b/lib/views/profiles/edit.dart
 diff -ruN a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
 --- a/lib/views/profiles/profiles.dart	2026-10-26 00:36:12.862466873 +0900
 +++ b/lib/views/profiles/profiles.dart	2026-10-26 00:45:15.505854768 +0900
-@@ -29,23 +29,25 @@
+@@ -3,6 +3,7 @@
+ import 'dart:typed_data';
+ 
+ import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/common/pinyin.dart';
+ import 'package:fl_clash/core/controller.dart';
+ import 'package:fl_clash/enum/enum.dart';
+ import 'package:fl_clash/models/models.dart';
+@@ -29,23 +30,34 @@
  class _ProfilesViewState extends State<ProfilesView> {
    Function? applyConfigDebounce;
    bool _isUpdating = false;
 +  final GlobalKey _currentProfileKey = GlobalKey();
++  late final _searchState = AppBarSearchState(onSearch: _onSearch);
++  String _searchQuery = '';
 +  bool _located = false;
  
 -  // final GlobalKey _targetKey = GlobalKey();
@@ -3855,47 +3865,116 @@ diff -ruN a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
 -    //     alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
 -    //   );
 -    // });
-+  void _locateCurrentProfile() {
-+    if (_located) {
++  void _onSearch(String value) {
++    final query = value.trim().toLowerCase();
++    if (_searchQuery == query) {
 +      return;
 +    }
-+    _located = true;
-+    WidgetsBinding.instance.addPostFrameCallback((_) {
-+      final targetContext = _currentProfileKey.currentContext;
-+      if (!mounted || targetContext == null) {
-+        return;
-+      }
-+      Scrollable.ensureVisible(
-+        targetContext,
-+        duration: commonDuration,
-+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-+      );
++    setState(() {
++      _searchQuery = query;
 +    });
++  }
++
++  void _locateCurrentProfile() {
++    final targetContext = _currentProfileKey.currentContext;
++    if (targetContext == null || !targetContext.mounted) {
++      return;
++    }
++    Scrollable.ensureVisible(
++      targetContext,
++      alignment: 0.5,
++      duration: MediaQuery.disableAnimationsOf(targetContext)
++          ? Duration.zero
++          : commonDuration,
++      curve: Curves.easeInOut,
++    );
    }
  
    void _handleShowAddExtendPage() {
-@@ -128,6 +130,9 @@
+@@ -87,9 +99,18 @@
+     _isUpdating = false;
+   }
+ 
+-  List<Widget> _buildActions(List<Profile> profiles) {
++  List<Widget> _buildActions(
++    List<Profile> profiles, {
++    required bool hasCurrentProfile,
++  }) {
+     return profiles.isNotEmpty
+         ? [
++            if (hasCurrentProfile)
++              IconButton(
++                tooltip: context.appLocalizations.currentProfile,
++                onPressed: _locateCurrentProfile,
++                icon: const Icon(Icons.adjust, weight: 1),
++              ),
+             IconButton(
+               onPressed: () {
+                 _updateProfiles(profiles);
+@@ -126,17 +147,40 @@
+       builder: (_, ref, _) {
+         final appLocalizations = context.appLocalizations;
          final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
          final state = ref.watch(profilesStateProvider);
          final spacing = 14.mAp;
-+        if (state.profiles.isNotEmpty) {
-+          _locateCurrentProfile();
++        final query = _searchQuery;
++        final visibleProfiles = query.isEmpty
++            ? state.profiles
++            : state.profiles
++                  .where((profile) => matchesWithPinyin(profile.realLabel, query))
++                  .toList();
++        final hasCurrentProfile = state.profiles.any(
++          (profile) => profile.id == state.currentProfileId,
++        );
++        if (!_located && hasCurrentProfile && query.isEmpty) {
++          _located = true;
++          WidgetsBinding.instance.addPostFrameCallback((_) {
++            if (mounted) {
++              _locateCurrentProfile();
++            }
++          });
 +        }
          return CommonScaffold(
            isLoading: isLoading,
            title: appLocalizations.profiles,
-@@ -162,6 +167,10 @@
-                             for (int i = 0; i < state.profiles.length; i++)
+           floatingActionButton: _buildFAB(),
+-          actions: _buildActions(state.profiles),
+-          body: state.profiles.isEmpty
++          actions: _buildActions(
++            state.profiles,
++            hasCurrentProfile: hasCurrentProfile,
++          ),
++          searchState: _searchState,
++          body: visibleProfiles.isEmpty
+               ? NullStatus(
+-                  label: appLocalizations.nullProfileDesc,
++                  label: state.profiles.isEmpty
++                      ? appLocalizations.nullProfileDesc
++                      : appLocalizations.noData,
+                   illustration: const ProfileEmptyIllustration(),
+                 )
+               : LayoutBuilder(
+                   builder: (_, constraints) {
+@@ -159,12 +203,16 @@
+                           crossAxisSpacing: spacing,
+                           crossAxisCount: columns,
+                           children: [
+-                            for (int i = 0; i < state.profiles.length; i++)
++                            for (final profile in visibleProfiles)
                                GridItem(
++                                key: ValueKey(profile.id),
                                  child: ProfileItem(
-+                                  key: state.profiles[i].id ==
-+                                          state.currentProfileId
+-                                  profile: state.profiles[i],
++                                  key: profile.id == state.currentProfileId
 +                                      ? _currentProfileKey
 +                                      : null,
-                                   profile: state.profiles[i],
++                                  profile: profile,
                                    groupValue: state.currentProfileId,
                                    onChanged: (profileId) {
-@@ -231,16 +240,14 @@
+                                     ref
+                                             .read(
+                                               currentProfileIdProvider.notifier,
+@@ -231,16 +279,14 @@
      final title = profile.label.takeFirstValid([profile.id.toString()]);
      final editorPage = EditorPage(
        title: title,
@@ -3914,7 +3993,7 @@ diff -ruN a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
            return;
          }
          if (context.mounted) {
-@@ -260,17 +267,12 @@
+@@ -260,17 +306,12 @@
              return await coreController.validateConfigWithData(content);
            }, silence: false);
            if (message?.isNotEmpty == true) {
@@ -3934,7 +4013,7 @@ diff -ruN a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
        },
      );
      final data = await BaseNavigator.push<String>(context, editorPage);
-@@ -357,6 +359,121 @@
+@@ -357,6 +398,121 @@
      BaseNavigator.push(context, OverwriteView(profileId: id));
    }
  
@@ -4056,7 +4135,7 @@ diff -ruN a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
    @override
    Widget build(BuildContext context) {
      final appLocalizations = context.appLocalizations;
-@@ -366,6 +483,9 @@
+@@ -366,6 +522,9 @@
        onPressed: () {
          onChanged(profile.id);
        },
@@ -4066,7 +4145,7 @@ diff -ruN a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
        child: ListItem(
          key: Key(profile.id.toString()),
          horizontalTitleGap: 16,
-@@ -389,76 +509,13 @@
+@@ -389,76 +548,13 @@
                          key: const ValueKey('menu'),
                          popup: CommonPopupMenu(
                            items: [
