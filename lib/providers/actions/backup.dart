@@ -13,6 +13,9 @@ class BackupAction extends _$BackupAction {
     final profileFileNames = res[0];
     final scriptFileNames = res[1];
     final configMap = ref.read(configProvider).toJson();
+    configMap['davSources'] = [
+      for (final source in await preferences.getDavSettings()) source.toJson(),
+    ];
     configMap['version'] = await preferences.getVersion();
     return backupTask(configMap, [...profileFileNames, ...scriptFileNames]);
   }
@@ -40,6 +43,16 @@ class BackupAction extends _$BackupAction {
       final configMap = migrationData.configMap;
       if (option == RestoreOption.onlyProfiles || configMap == null) return;
       final config = Config.fromJson(configMap);
+      final savedSources = configMap['davSources'];
+      if (savedSources is List) {
+        final sources = [
+          for (final source in savedSources)
+            DAVSource.fromJson(Map<String, Object?>.from(source as Map)),
+        ];
+        if (!await preferences.saveDavSettings(sources)) {
+          throw currentAppLocalizations.restoreException;
+        }
+      }
       ref.read(davSettingProvider.notifier).update((_) => config.davProps);
       ref.read(patchClashConfigProvider.notifier).value =
           config.patchClashConfig;

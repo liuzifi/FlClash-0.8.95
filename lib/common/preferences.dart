@@ -72,6 +72,27 @@ class Preferences {
     }
   }
 
+  Future<List<DAVSource>> getDavSettings() async {
+    try {
+      final prefs = await sharedPreferencesCompleter.future;
+      final value = prefs?.getString('davSettings');
+      if (value == null || value.isEmpty) return const [];
+      final decoded = json.decode(value);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((item) => DAVSource.fromJson(Map<String, Object?>.from(item)))
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<bool> saveDavSettings(List<DAVSource> settings) async {
+    final prefs = await sharedPreferencesCompleter.future;
+    return prefs?.setString('davSettings', json.encode(settings)) ?? false;
+  }
+
   Future<Config?> getConfig() async {
     final configMap = await getConfigMap();
     if (configMap == null) {

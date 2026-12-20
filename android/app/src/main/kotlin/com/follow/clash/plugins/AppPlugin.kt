@@ -18,6 +18,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
+import com.follow.clash.MainActivity
 import com.follow.clash.R
 import com.follow.clash.common.Components
 import com.follow.clash.common.GlobalState
@@ -64,6 +65,10 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
 
     private var skipNotificationPermissionRequest = false
 
+    private var pendingShortcut: String? = null
+
+    private var shortcutListenerReady = false
+
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
             "moveTaskToBack" -> {
@@ -78,13 +83,26 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
             }
 
             "initShortcuts" -> {
-                val label = call.arguments as? String
-                if (label == null) {
-                    result.error("INVALID_ARGUMENT", "Shortcut label must be a string", null)
+                val toggleLabel = call.argument<String>("toggle")
+                val switchLabel = call.argument<String>("switchNode")
+                val scanLabel = call.argument<String>("scanQr")
+                if (toggleLabel == null || switchLabel == null || scanLabel == null) {
+                    result.error("INVALID_ARGUMENT", "Shortcut labels must be strings", null)
                 } else {
-                    initShortcuts(label)
-                    result.success(true)
+                    try {
+                        initShortcuts(toggleLabel, switchLabel, scanLabel)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SHORTCUT_ERROR", e.message, null)
+                    }
                 }
+            }
+
+            "consumePendingShortcut" -> {
+                shortcutListenerReady = true
+                val shortcut = pendingShortcut
+                pendingShortcut = null
+                result.success(shortcut)
             }
 
             "getPackages" -> {
@@ -151,22 +169,44 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
         }
     }
 
-    private fun initShortcuts(label: String) {
-        val shortcut = with(ShortcutInfoCompat.Builder(GlobalState.application, "toggle")) {
-            setShortLabel(label)
-            setIcon(
-                IconCompat.createWithResource(
-                    GlobalState.application,
-                    R.mipmap.ic_launcher_round,
-                ),
-            )
-            setIntent(QuickAction.TOGGLE.quickIntent)
-            build()
+    private fun initShortcuts(toggleLabel: String, switchLabel: String, scanLabel: String) {
+        val app = GlobalState.application
+        val icon = IconCompat.createWithResource(app, R.mipmap.ic_launcher_round)
+        fun buildShortcut(id: String, label: String, intent: Intent): ShortcutInfoCompat {
+            return ShortcutInfoCompat.Builder(app, id)
+                .setShortLabel(label)
+                .setIcon(icon)
+                .setIntent(intent)
+                .build()
         }
-        ShortcutManagerCompat.setDynamicShortcuts(
-            GlobalState.application,
-            listOf(shortcut),
+        fun mainActivityIntent(action: String): Intent {
+            return Intent(app, MainActivity::class.java).apply {
+                this.action = action
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+            }
+        }
+        val shortcuts = listOf(
+            buildShortcut(SHORTCUT_ID_TOGGLE, toggleLabel, QuickAction.TOGGLE.quickIntent),
+            buildShortcut(
+                SHORTCUT_ID_SWITCH_NODE,
+                switchLabel,
+                mainActivityIntent(ACTION_SWITCH_NODE),
+            ),
+            buildShortcut(SHORTCUT_ID_SCAN_QR, scanLabel, mainActivityIntent(ACTION_SCAN_QR)),
         )
+        ShortcutManagerCompat.setDynamicShortcuts(app, shortcuts)
+    }
+
+    fun dispatchShortcut(shortcut: String) {
+        if (!shortcutListenerReady || !::channel.isInitialized) {
+            pendingShortcut = shortcut
+            return
+        }
+        channel.invokeMethod("shortcut", shortcut)
     }
 
     private fun isBatteryOptimizationDisabled(): Boolean {
@@ -324,6 +364,8 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
         scope.cancel()
+        shortcutListenerReady = false
+        pendingShortcut = null
         invokeVpnPrepareCallback(false)
         invokeRequestNotificationCallback(false)
     }
@@ -374,8 +416,15 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
         return true
     }
 
-    private companion object {
-        const val VPN_PERMISSION_REQUEST_CODE = 1001
-        const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
+    companion object {
+        const val ACTION_SWITCH_NODE = "com.follow.clash.action.SWITCH_NODE"
+        const val ACTION_SCAN_QR = "com.follow.clash.action.SCAN_QR"
+        const val SHORTCUT_ID_TOGGLE = "toggle"
+        const val SHORTCUT_ID_SWITCH_NODE = "switchNode"
+        const val SHORTCUT_ID_SCAN_QR = "scanQr"
+        const val SHORTCUT_SWITCH_NODE = "switchNode"
+        const val SHORTCUT_SCAN_QR = "scanQr"
+        private const val VPN_PERMISSION_REQUEST_CODE = 1001
+        private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
     }
 }

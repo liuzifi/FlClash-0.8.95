@@ -6,10 +6,18 @@ import 'package:fl_clash/models/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+class AppShortcut {
+  static const switchNode = 'switchNode';
+  static const scanQr = 'scanQr';
+}
+
 class App {
   static App? _instance;
   late MethodChannel methodChannel;
   Function()? onExit;
+  Future<void> Function(String shortcut)? onShortcut;
+
+  String? _pendingShortcut;
 
   App._internal() {
     methodChannel = const MethodChannel('$packageName/app');
@@ -19,6 +27,17 @@ class App {
           if (onExit != null) {
             await onExit!();
           }
+        case 'shortcut':
+          final shortcut = call.arguments as String?;
+          if (shortcut == null || shortcut.isEmpty) {
+            return;
+          }
+          final onShortcut = this.onShortcut;
+          if (onShortcut == null) {
+            _pendingShortcut = shortcut;
+            return;
+          }
+          await onShortcut(shortcut);
         default:
           throw MissingPluginException();
       }
@@ -86,10 +105,27 @@ class App {
   }
 
   Future<bool?> initShortcuts() async {
-    return methodChannel.invokeMethod<bool>(
-      'initShortcuts',
-      currentAppLocalizations.toggle,
-    );
+    return methodChannel.invokeMethod<bool>('initShortcuts', {
+      'toggle': '启动/停止',
+      'switchNode': '切换节点',
+      'scanQr': '扫描二维码',
+    });
+  }
+
+  Future<String?> consumePendingShortcut() async {
+    String? shortcut;
+    try {
+      shortcut = await methodChannel.invokeMethod<String>(
+        'consumePendingShortcut',
+      );
+    } catch (_) {
+      shortcut = null;
+    }
+    if (shortcut == null || shortcut.isEmpty) {
+      shortcut = _pendingShortcut;
+    }
+    _pendingShortcut = null;
+    return shortcut;
   }
 
   Future<bool?> updateExcludeFromRecents(bool value) async {

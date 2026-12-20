@@ -6,6 +6,8 @@ import 'package:fl_clash/state.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/material.dart';
 
+import 'nodes.dart';
+
 class AddProfileView extends StatelessWidget {
   final BuildContext context;
 
@@ -154,6 +156,18 @@ class AddProfileView extends StatelessWidget {
           title: Text(appLocalizations.url),
           subtitle: Text(appLocalizations.urlDesc),
           onTap: _toAdd,
+        ),
+        ListItem(
+          leading: const Icon(Icons.hub_outlined),
+          title: const Text('添加节点'),
+          subtitle: const Text('从剪贴板、二维码、文件或手动输入添加节点'),
+          onTap: () {
+            showExtend(
+              context,
+              props: const ExtendProps(forceFull: true),
+              builder: (_) => const AddNodeView(),
+            );
+          },
         ),
       ],
     );
