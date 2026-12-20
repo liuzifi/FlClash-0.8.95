@@ -398,7 +398,7 @@ index f606be9..f60b11f 100644
  export 'package.dart';
  export 'path.dart';
 diff --git a/lib/common/compute.dart b/lib/common/compute.dart
-index 1564a72..77984d8 100644
+index 1564a72..e66d121 100644
 --- a/lib/common/compute.dart
 +++ b/lib/common/compute.dart
 @@ -91,6 +91,216 @@ SelectedProxyState computeRealSelectedProxyState(
@@ -435,7 +435,7 @@ index 1564a72..77984d8 100644
 +  target ??= _findGroup(groups, managedDefaultGroupName);
 +  if (target == null) {
 +    for (final group in groups) {
-+      if (!group.hidden && group.type == GroupType.Selector) {
++      if (group.hidden != true && group.type == GroupType.Selector) {
 +        target = group;
 +        break;
 +      }
@@ -443,7 +443,7 @@ index 1564a72..77984d8 100644
 +  }
 +  if (target == null) {
 +    for (final group in groups) {
-+      if (!group.hidden && group.name != 'GLOBAL') {
++      if (group.hidden != true && group.name != 'GLOBAL') {
 +        target = group;
 +        break;
 +      }
