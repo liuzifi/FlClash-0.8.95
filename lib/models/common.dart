@@ -319,28 +319,6 @@ abstract class DAVProps with _$DAVProps {
       'DAVProps(uri: $uri, user: $user, password: ***, fileName: $fileName)';
 }
 
-class DAVSource {
-  final String name;
-  final DAVProps props;
-
-  const DAVSource({required this.name, required this.props});
-
-  factory DAVSource.fromJson(Map<String, Object?> json) {
-    return DAVSource(
-      name: json['name'] as String? ?? '',
-      props: DAVProps.fromJson(
-        Map<String, Object?>.from(json['props'] as Map),
-      ),
-    );
-  }
-
-  Map<String, Object?> toJson() => {'name': name, 'props': props.toJson()};
-
-  String get displayName => name.trim().isNotEmpty
-      ? name.trim()
-      : (props.uri.trim().isNotEmpty ? props.uri : props.user);
-}
-
 @freezed
 abstract class FileInfo with _$FileInfo {
   const factory FileInfo({required int size, DateTime? lastModified}) =

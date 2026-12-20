@@ -15,9 +15,11 @@ import com.follow.clash.common.quickIntent
 import com.follow.clash.common.receiveBroadcastFlow
 import com.follow.clash.common.startForeground
 import com.follow.clash.common.toPendingIntent
+import com.follow.clash.core.Core
 import com.follow.clash.service.R
 import com.follow.clash.service.ServiceConfig
 import com.follow.clash.service.models.NotificationParams
+import com.follow.clash.service.models.getSpeedTrafficText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -31,10 +33,15 @@ import kotlinx.coroutines.launch
 private data class ExtendedNotificationParams(
     val title: String,
     val stopText: String,
+    val contentText: String,
 )
 
 private val NotificationParams.extended: ExtendedNotificationParams
-    get() = ExtendedNotificationParams(title, stopText)
+    get() = ExtendedNotificationParams(
+        title,
+        stopText,
+        Core.getSpeedTrafficText(onlyStatisticsProxy),
+    )
 
 internal class NotificationModule(
     private val service: Service,
@@ -97,7 +104,7 @@ internal class NotificationModule(
         service.startForeground(
             with(notificationBuilder) {
                 setContentTitle(params.title)
-                setContentText(params.title)
+                setContentText(params.contentText)
                 clearActions()
                 addAction(
                     0,

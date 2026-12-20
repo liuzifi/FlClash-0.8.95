@@ -31,8 +31,6 @@ class BackupAndRestore extends ConsumerStatefulWidget {
 class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     with UniqueKeyStateMixin {
   final _davConnection = DAVConnectionController();
-  List<DAVSource> _davSources = const [];
-  bool _sourcesLoaded = false;
 
   @override
   void initState() {
@@ -40,64 +38,6 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     ref.listenManual(davSettingProvider, (_, _) {
       _updateDAVClient();
     }, fireImmediately: true);
-    unawaited(_loadDAVSources());
-  }
-
-  Future<void> _loadDAVSources() async {
-    final saved = await preferences.getDavSettings();
-    if (!mounted) return;
-    final active = ref.read(davSettingProvider);
-    final sources = [...saved];
-    if (active != null && !sources.any((source) => _sameDAV(source.props, active))) {
-      final baseName = _defaultDAVSourceName(active);
-      var name = baseName;
-      var suffix = 2;
-      while (sources.any((source) => source.name == name)) {
-        name = '$baseName (${suffix++})';
-      }
-      sources.add(DAVSource(name: name, props: active));
-      await preferences.saveDavSettings(sources);
-    }
-    if (!mounted) return;
-    setState(() {
-      _davSources = sources;
-      _sourcesLoaded = true;
-    });
-    if (active == null && sources.isNotEmpty) {
-      await _selectDAVSource(sources.first);
-    }
-  }
-
-  bool _sameDAV(DAVProps first, DAVProps second) =>
-      first.uri == second.uri &&
-      first.user == second.user &&
-      first.password == second.password &&
-      first.fileName == second.fileName;
-
-  String _defaultDAVSourceName(DAVProps dav) {
-    final value = dav.user.trim().isNotEmpty ? dav.user.trim() : dav.uri.trim();
-    return value.isEmpty ? 'WebDAV' : value;
-  }
-
-  Future<bool> _saveDAVSources(List<DAVSource> sources) async {
-    try {
-      if (!await preferences.saveDavSettings(sources)) {
-        throw StateError('WebDAV settings unavailable');
-      }
-      if (!mounted) return false;
-      setState(() => _davSources = List.unmodifiable(sources));
-      return true;
-    } catch (_) {
-      globalState.showMessage(
-        title: 'WebDAV',
-        message: const TextSpan(text: '无法保存备份源配置，请重试'),
-      );
-      return false;
-    }
-  }
-
-  Future<void> _selectDAVSource(DAVSource source) async {
-    ref.read(davSettingProvider.notifier).update((_) => source.props);
   }
 
   void _updateDAVClient() {
@@ -110,54 +50,10 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     super.dispose();
   }
 
-  Future<void> _showAddWebDAV([DAVSource? source]) async {
-    if (!_sourcesLoaded) return;
-    final result = await globalState.showCommonDialog<DAVSource>(
-      child: WebDAVFormDialog(
-        source: source,
-        existingNames: [
-          for (final item in _davSources)
-            if (!identical(item, source)) item.name,
-        ],
-      ),
+  Future<void> _showAddWebDAV(DAVProps? dav) async {
+    await globalState.showCommonDialog<String>(
+      child: WebDAVFormDialog(dav: dav?.copyWith()),
     );
-    if (result == null || !mounted) return;
-    final sources = [..._davSources];
-    final index = source == null ? -1 : sources.indexOf(source);
-    if (index < 0) {
-      sources.add(result);
-    } else {
-      sources[index] = result;
-    }
-    if (!await _saveDAVSources(sources) || !mounted) return;
-    await _selectDAVSource(result);
-  }
-
-  Future<void> _removeDAVSource(DAVSource source) async {
-    final active = ref.read(davSettingProvider);
-    final wasActive = active != null && _sameDAV(active, source.props);
-    final confirmed = await globalState.showCommonDialog<bool>(
-      child: CommonDialog(
-        title: context.appLocalizations.delete,
-        child: Text(source.displayName),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.appLocalizations.cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.appLocalizations.delete),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    final next = _davSources.where((item) => !identical(item, source)).toList();
-    if (!await _saveDAVSources(next) || !mounted) return;
-    if (wasActive) {
-      ref.read(davSettingProvider.notifier).update((_) => next.isEmpty ? null : next.first.props);
-    }
   }
 
   Future<void> _backupOnWebDAV() async {
@@ -203,8 +99,7 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
       tag: LoadingTag.backup_restore,
       title: appLocalizations.restore,
     );
-    if (res != true || !mounted) return;
-    await _loadDAVSources();
+    if (res != true) return;
     globalState.showMessage(
       title: appLocalizations.restore,
       message: TextSpan(text: appLocalizations.restoreSuccess),
@@ -262,8 +157,7 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
       tag: LoadingTag.backup_restore,
       title: appLocalizations.restore,
     );
-    if (res != true || !mounted) return;
-    await _loadDAVSources();
+    if (res != true) return;
     globalState.showMessage(
       title: appLocalizations.restore,
       message: TextSpan(text: appLocalizations.restoreSuccess),
@@ -278,20 +172,13 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     _restoreOnLocal(option);
   }
 
-  Future<void> _handleChange(String? value, WidgetRef ref) async {
-    if (value == null) return;
-    final current = ref.read(davSettingProvider);
-    if (current == null) return;
-    final updated = current.copyWith(fileName: value);
-    final index = _davSources.indexWhere(
-      (source) => _sameDAV(source.props, current),
-    );
-    if (index >= 0) {
-      final sources = [..._davSources];
-      sources[index] = DAVSource(name: sources[index].name, props: updated);
-      if (!await _saveDAVSources(sources) || !mounted) return;
+  void _handleChange(String? value, WidgetRef ref) {
+    if (value == null) {
+      return;
     }
-    ref.read(davSettingProvider.notifier).update((_) => updated);
+    ref
+        .read(davSettingProvider.notifier)
+        .update((state) => state?.copyWith(fileName: value));
   }
 
   Future<void> _handleUpdateRestoreStrategy() async {
@@ -318,121 +205,104 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
     final dav = ref.watch(davSettingProvider);
-    final activeSource = dav == null
-        ? null
-        : _davSources.where((source) => _sameDAV(source.props, dav)).firstOrNull;
     final isLoading = ref.watch(loadingProvider(LoadingTag.backup_restore));
     return CommonScaffold(
       isLoading: isLoading,
       title: appLocalizations.backupAndRestore,
       body: ListView(
         children: [
-          ListHeader(
-            title: appLocalizations.remote,
-            actions: [
-              IconButton(
-                tooltip: appLocalizations.add,
-                onPressed: () => _showAddWebDAV(),
-                icon: const Icon(Icons.add),
-              ),
-            ],
-          ),
-          if (_davSources.isEmpty)
+          ListHeader(title: appLocalizations.remote),
+          if (dav == null)
             ListItem(
               leading: const Icon(Icons.account_box),
               title: Text(appLocalizations.noInfo),
               subtitle: Text(appLocalizations.pleaseBindWebDAV),
               trailing: FilledButton.tonal(
-                onPressed: _sourcesLoaded ? () => _showAddWebDAV() : null,
+                onPressed: () {
+                  _showAddWebDAV(dav);
+                },
                 child: Text(appLocalizations.bind),
               ),
             )
           else ...[
-            for (final source in _davSources)
-              ListItem(
-                onTap: () => _selectDAVSource(source),
-                leading: Icon(
-                  activeSource?.name == source.name
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
+            ListItem(
+              leading: const Icon(Icons.account_box),
+              title: TooltipText(
+                text: Text(
+                  dav.user,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                title: TooltipText(
-                  text: Text(source.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                ),
-                subtitle: Text(source.props.uri, maxLines: 1, overflow: TextOverflow.ellipsis),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+              ),
+              subtitle: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    IconButton(
-                      tooltip: appLocalizations.edit,
-                      onPressed: () => _showAddWebDAV(source),
-                      icon: const Icon(Icons.edit_outlined),
-                    ),
-                    IconButton(
-                      tooltip: appLocalizations.delete,
-                      onPressed: () => _removeDAVSource(source),
-                      icon: const Icon(Icons.delete_outline),
+                    Text(appLocalizations.connectivity),
+                    ValueListenableBuilder(
+                      valueListenable: _davConnection,
+                      builder: (_, isCompleter, _) {
+                        return Center(
+                          child: FadeThroughBox(
+                            child: isCompleter == null
+                                ? const SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CommonCircleLoading(),
+                                  )
+                                : Container(
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: !isCompleter
+                                          ? context.colorScheme.error
+                                          : Colors.green.harmonizeWith(
+                                              context.colorScheme.primary,
+                                            ),
+                                    ),
+                                    width: 12,
+                                    height: 12,
+                                  ),
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),
               ),
-            if (dav != null) ...[
-              ListItem(
-                leading: const Icon(Icons.account_box),
-                title: Text(dav.user),
-                subtitle: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    children: [
-                      Text(appLocalizations.connectivity),
-                      const SizedBox(width: 8),
-                      ValueListenableBuilder(
-                        valueListenable: _davConnection,
-                        builder: (_, isConnected, _) => FadeThroughBox(
-                          child: isConnected == null
-                              ? const SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CommonCircleLoading(),
-                                )
-                              : Container(
-                                  width: 12,
-                                  height: 12,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: !isConnected
-                                        ? context.colorScheme.error
-                                        : Colors.green.harmonizeWith(
-                                            context.colorScheme.primary,
-                                          ),
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              trailing: FilledButton.tonal(
+                onPressed: () {
+                  _showAddWebDAV(dav);
+                },
+                child: Text(appLocalizations.edit),
               ),
-              ListItem.input(
-                title: Text(appLocalizations.file),
-                subtitle: Text(dav.fileName),
-                dialogTitle: appLocalizations.file,
-                value: dav.fileName,
-                resetValue: defaultDavFileName,
-                maxLength: TextInputLimits.fileName,
-                onChanged: (value) => _handleChange(value, ref),
-              ),
-              ListItem(
-                onTap: _backupOnWebDAV,
-                title: Text(appLocalizations.backup),
-                subtitle: Text(appLocalizations.remoteBackupDesc),
-              ),
-              ListItem(
-                onTap: _handleRestoreOnWebDAV,
-                title: Text(appLocalizations.restore),
-                subtitle: Text(appLocalizations.restoreFromWebDAVDesc),
-              ),
-            ]
+            ),
+            const SizedBox(height: 4),
+            ListItem.input(
+              title: Text(appLocalizations.file),
+              subtitle: Text(dav.fileName),
+              dialogTitle: appLocalizations.file,
+              value: dav.fileName,
+              resetValue: defaultDavFileName,
+              maxLength: TextInputLimits.fileName,
+              onChanged: (value) {
+                _handleChange(value, ref);
+              },
+            ),
+            ListItem(
+              onTap: () {
+                _backupOnWebDAV();
+              },
+              title: Text(appLocalizations.backup),
+              subtitle: Text(appLocalizations.remoteBackupDesc),
+            ),
+            ListItem(
+              onTap: () {
+                _handleRestoreOnWebDAV();
+              },
+              title: Text(appLocalizations.restore),
+              subtitle: Text(appLocalizations.restoreFromWebDAVDesc),
+            ),
           ],
           ListHeader(title: appLocalizations.local),
           ListItem(
@@ -516,22 +386,16 @@ class _RestoreOptionsDialogState extends State<RestoreOptionsDialog> {
   }
 }
 
-class WebDAVFormDialog extends StatefulWidget {
-  final DAVSource? source;
-  final List<String> existingNames;
+class WebDAVFormDialog extends ConsumerStatefulWidget {
+  final DAVProps? dav;
 
-  const WebDAVFormDialog({
-    super.key,
-    this.source,
-    this.existingNames = const [],
-  });
+  const WebDAVFormDialog({super.key, this.dav});
 
   @override
-  State<WebDAVFormDialog> createState() => _WebDAVFormDialogState();
+  ConsumerState<WebDAVFormDialog> createState() => _WebDAVFormDialogState();
 }
 
-class _WebDAVFormDialogState extends State<WebDAVFormDialog> {
-  late TextEditingController _nameController;
+class _WebDAVFormDialogState extends ConsumerState<WebDAVFormDialog> {
   late TextEditingController _uriController;
   late TextEditingController _userController;
   late TextEditingController _passwordController;
@@ -541,32 +405,34 @@ class _WebDAVFormDialogState extends State<WebDAVFormDialog> {
   @override
   void initState() {
     super.initState();
-    _nameController = TextEditingController(text: widget.source?.name);
-    _uriController = TextEditingController(text: widget.source?.props.uri);
-    _userController = TextEditingController(text: widget.source?.props.user);
-    _passwordController = TextEditingController(text: widget.source?.props.password);
+    _uriController = TextEditingController(text: widget.dav?.uri);
+    _userController = TextEditingController(text: widget.dav?.user);
+    _passwordController = TextEditingController(text: widget.dav?.password);
   }
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
-    Navigator.pop(
-      context,
-      DAVSource(
-        name: _nameController.text.trim(),
-        props: DAVProps(
-          uri: _uriController.text.trim(),
-          user: _userController.text.trim(),
-          password: _passwordController.text,
-          fileName: widget.source?.props.fileName ?? defaultDavFileName,
-        ),
-      ),
-    );
+    ref
+        .read(davSettingProvider.notifier)
+        .update(
+          (_) => DAVProps(
+            uri: _uriController.text,
+            user: _userController.text,
+            password: _passwordController.text,
+            fileName: widget.dav?.fileName ?? defaultDavFileName,
+          ),
+        );
+    Navigator.pop(context);
+  }
+
+  void _delete() {
+    ref.read(davSettingProvider.notifier).update((_) => null);
+    Navigator.pop(context);
   }
 
   @override
   void dispose() {
     _obscureController.dispose();
-    _nameController.dispose();
     _uriController.dispose();
     _userController.dispose();
     _passwordController.dispose();
@@ -579,6 +445,8 @@ class _WebDAVFormDialogState extends State<WebDAVFormDialog> {
     return CommonDialog(
       title: appLocalizations.webDAVConfiguration,
       actions: [
+        if (widget.dav != null)
+          TextButton(onPressed: _delete, child: Text(appLocalizations.delete)),
         TextButton(onPressed: _submit, child: Text(appLocalizations.save)),
       ],
       child: Form(
@@ -586,25 +454,6 @@ class _WebDAVFormDialogState extends State<WebDAVFormDialog> {
         child: Wrap(
           runSpacing: 16,
           children: [
-            TextFormField(
-              controller: _nameController,
-              decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.label_outline),
-                border: const OutlineInputBorder(),
-                labelText: appLocalizations.name,
-              ),
-              maxLength: 80,
-              validator: (value) {
-                final name = value?.trim() ?? '';
-                if (name.isEmpty) {
-                  return appLocalizations.emptyTip(appLocalizations.name);
-                }
-                if (widget.existingNames.contains(name)) {
-                  return '备份源名称已存在';
-                }
-                return null;
-              },
-            ),
             TextFormField(
               controller: _uriController,
               inputFormatters: TextInputLimits.limit(TextInputLimits.uri),

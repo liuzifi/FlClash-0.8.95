@@ -17,7 +17,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'common/common.dart';
 import 'common/migration.dart';
-import 'common/node_manager.dart';
 import 'database/database.dart';
 import 'enum/enum.dart';
 import 'l10n/l10n.dart';
@@ -326,22 +325,11 @@ class GlobalState {
     await _handlerDisclaimer();
     await _showCrashRecoveryTip();
     await _showCrashlyticsTip();
-    await nodeManager.init();
     await container.read(coreActionProvider.notifier).startCore();
     if (!_didCrashOnPreviousExecution) {
       await container.read(setupActionProvider.notifier).initStatus();
     }
     container.read(initProvider.notifier).value = true;
-    if (nodeManager.managedEnabled) {
-      try {
-        await nodeManager.syncManagedProfile();
-      } catch (error) {
-        commonPrint.log(
-          'sync managed profile failed: $error',
-          logLevel: LogLevel.warning,
-        );
-      }
-    }
     permissions.check();
   }
 

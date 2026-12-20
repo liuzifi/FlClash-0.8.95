@@ -3,14 +3,12 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:fl_clash/common/common.dart';
-import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/manager/hotkey_manager.dart';
 import 'package:fl_clash/manager/manager.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
-import 'package:fl_clash/views/profiles/nodes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -30,8 +28,6 @@ class ApplicationState extends ConsumerState<Application>
   Timer? _autoUpdateProfilesTaskTimer;
   bool _preHasVpn = false;
   bool _isPaused = false;
-  bool _switchingNode = false;
-  bool _scanningQr = false;
 
   final _pageTransitionsTheme = const PageTransitionsTheme(
     builders: <TargetPlatform, PageTransitionsBuilder>{
@@ -62,119 +58,8 @@ class ApplicationState extends ConsumerState<Application>
       }
       _autoUpdateProfilesTask();
       _initLink();
-      await _initShortcuts();
+      app?.initShortcuts();
     });
-  }
-
-  Future<void> _initShortcuts() async {
-    final plugin = app;
-    if (plugin == null) {
-      return;
-    }
-    plugin.onShortcut = _handleShortcut;
-    try {
-      await plugin.initShortcuts();
-    } catch (error) {
-      commonPrint.log(
-        'initShortcuts error: $error',
-        logLevel: LogLevel.warning,
-      );
-    }
-    try {
-      final pending = await plugin.consumePendingShortcut();
-      if (pending != null && pending.isNotEmpty) {
-        await _handleShortcut(pending);
-      }
-    } catch (error) {
-      commonPrint.log(
-        'consumePendingShortcut error: $error',
-        logLevel: LogLevel.warning,
-      );
-    }
-  }
-
-  Future<void> _handleShortcut(String shortcut) async {
-    switch (shortcut) {
-      case AppShortcut.switchNode:
-        await _switchNode();
-      case AppShortcut.scanQr:
-        await _scanQr();
-      default:
-        break;
-    }
-  }
-
-  Future<void> _switchNode() async {
-    if (_switchingNode) {
-      return;
-    }
-    _switchingNode = true;
-    try {
-      final groups = ref.read(groupsProvider);
-      final selectedMap = ref.read(selectedMapProvider);
-      final mode = ref.read(patchClashConfigProvider).mode;
-      final plan = computeSwitchProxyPlan(
-        groups: groups,
-        selectedMap: selectedMap,
-        mode: mode,
-      );
-      if (plan == null || plan.steps.isEmpty) {
-        globalState.showNotifier('没有可切换的节点');
-        return;
-      }
-      final profilesAction = ref.read(profilesActionProvider.notifier);
-      final proxiesAction = ref.read(proxiesActionProvider.notifier);
-      for (final step in plan.steps) {
-        profilesAction.updateCurrentSelectedMap(step.groupName, step.proxyName);
-        await proxiesAction.changeProxy(
-          groupName: step.groupName,
-          proxyName: step.proxyName,
-        );
-      }
-      proxiesAction.updateGroupsDebounce();
-      globalState.showNotifier('已切换到 ${plan.proxyName}');
-    } catch (error) {
-      commonPrint.log(
-        'switchNode error: $error',
-        logLevel: LogLevel.warning,
-      );
-      globalState.showNotifier('切换节点失败');
-    } finally {
-      _switchingNode = false;
-    }
-  }
-
-  Future<void> _scanQr() async {
-    if (_scanningQr) {
-      return;
-    }
-    if (system.isDesktop) {
-      globalState.showNotifier('请前往“配置 - 添加节点 - 扫码导入”识别二维码');
-      return;
-    }
-    _scanningQr = true;
-    try {
-      final context = globalState.navigatorKey.currentContext;
-      if (context == null) {
-        return;
-      }
-      final content = await BaseNavigator.push<String>(
-        context,
-        const NodeScanPage(),
-      );
-      if (content == null || content.trim().isEmpty) {
-        return;
-      }
-      await addNodesFromText(content);
-    } catch (error) {
-      commonPrint.log(
-        'scanQr error: $error',
-        logLevel: LogLevel.warning,
-      );
-      globalState.showNotifier('扫描二维码失败');
-    } finally {
-      _scanningQr = false;
-    }
   }
 
   void _initLink() {

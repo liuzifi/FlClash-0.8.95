@@ -560,22 +560,6 @@ VM3<bool, int, ProxiesSortType> needUpdateGroups(Ref ref) {
   return VM3(isProxies, sortNum, sortType);
 }
 
-/// 当前实际生效的节点名称，用于通知栏标题/内容。
-///
-/// 使用手写 Provider 而非 `@riverpod`，避免改动代码生成文件。
-final currentNodeNameProvider = Provider<String>((ref) {
-  final mode = ref.watch(
-    patchClashConfigProvider.select((state) => state.mode),
-  );
-  final groups = ref.watch(groupsProvider);
-  final selectedMap = ref.watch(selectedMapProvider);
-  return computeCurrentNodeName(
-    groups: groups,
-    selectedMap: selectedMap,
-    mode: mode,
-  );
-});
-
 @riverpod
 SharedState sharedState(Ref ref) {
   ref.watch((appSettingProvider).select((state) => state.locale));
@@ -584,7 +568,6 @@ SharedState sharedState(Ref ref) {
       (state) => VM2(state?.label ?? '', state?.selectedMap ?? {}),
     ),
   );
-  final currentNodeName = ref.watch(currentNodeNameProvider);
   final appSettingVM3 = ref.watch(
     appSettingProvider.select(
       (state) =>
@@ -601,9 +584,6 @@ SharedState sharedState(Ref ref) {
   );
   final vpnSetting = ref.watch(vpnSettingProvider);
   final currentProfileName = currentProfileVM2.a;
-  final notificationTitle = currentNodeName.isNotEmpty
-      ? currentNodeName
-      : currentProfileName;
   final selectedMap = currentProfileVM2.b;
   final onlyStatisticsProxy = appSettingVM3.a;
   final crashlytics = appSettingVM3.b;
@@ -611,7 +591,7 @@ SharedState sharedState(Ref ref) {
   final stack = clashConfigVM2.a;
   final port = clashConfigVM2.b;
   return SharedState(
-    currentProfileName: notificationTitle,
+    currentProfileName: currentProfileName,
     onlyStatisticsProxy: onlyStatisticsProxy,
     stopText: currentAppLocalizations.stop,
     crashlytics: crashlytics,

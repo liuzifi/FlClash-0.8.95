@@ -17,7 +17,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'add.dart';
 import 'edit.dart';
-import 'nodes.dart';
 import 'preview.dart';
 
 class ProfilesView extends StatefulWidget {
@@ -27,74 +26,9 @@ class ProfilesView extends StatefulWidget {
   State<ProfilesView> createState() => _ProfilesViewState();
 }
 
-class _ProfilesViewState extends State<ProfilesView>
-    with TickerProviderStateMixin {
+class _ProfilesViewState extends State<ProfilesView> {
   Function? applyConfigDebounce;
   bool _isUpdating = false;
-
-  late final PageController _pageController = PageController();
-  late final AnimationController _flashController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 700),
-  );
-
-  static final Animatable<double> _flashCurve = TweenSequence<double>([
-    TweenSequenceItem(
-      tween: Tween<double>(begin: 0, end: 1).chain(
-        CurveTween(curve: Curves.easeOut),
-      ),
-      weight: 25,
-    ),
-    TweenSequenceItem(
-      tween: Tween<double>(begin: 1, end: 0).chain(
-        CurveTween(curve: Curves.easeIn),
-      ),
-      weight: 75,
-    ),
-  ]);
-
-  bool _showNodes = false;
-
-  @override
-  void dispose() {
-    _pageController.dispose();
-    _flashController.dispose();
-    super.dispose();
-  }
-
-  void _handleSlideChanged(int index) {
-    final showNodes = index == 1;
-    if (_showNodes == showNodes) {
-      return;
-    }
-    _flashController.forward(from: 0);
-    setState(() => _showNodes = showNodes);
-  }
-
-  void _handleToggleMode() {
-    _flashController.forward(from: 0);
-    _switchMode(!_showNodes);
-  }
-
-  void _switchMode(bool showNodes) {
-    if (_showNodes == showNodes) {
-      return;
-    }
-    setState(() => _showNodes = showNodes);
-    final page = showNodes ? 1 : 0;
-    if (!_pageController.hasClients) {
-      return;
-    }
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _pageController.jumpToPage(page);
-      return;
-    }
-    _pageController.animateToPage(
-      page,
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOut,
-    );
-  }
 
   // final GlobalKey _targetKey = GlobalKey();
 
@@ -153,133 +87,36 @@ class _ProfilesViewState extends State<ProfilesView>
     _isUpdating = false;
   }
 
-  Widget _buildModeSwitchAction() {
-    return AnimatedBuilder(
-      animation: _flashController,
-      builder: (context, _) {
-        final highlight = _flashCurve.evaluate(_flashController);
-        return IconButton(
-          onPressed: _handleToggleMode,
-          tooltip: _showNodes ? '配置' : '节点',
-          style: IconButton.styleFrom(
-            backgroundColor: context.colorScheme.secondaryContainer.withValues(
-              alpha: highlight,
-            ),
-          ),
-          icon: Icon(
-            _showNodes ? Icons.description_outlined : Icons.hive_outlined,
-          ),
-        );
-      },
-    );
-  }
-
   List<Widget> _buildActions(List<Profile> profiles) {
-    return [
-      _buildModeSwitchAction(),
-      if (_showNodes) ...[
-        IconButton(
-          onPressed: () {
-            showAddNodeView(context);
-          },
-          tooltip: '添加节点',
-          icon: const Icon(Icons.add),
-        ),
-        IconButton(
-          onPressed: () {
-            showManagedOptionsView(context);
-          },
-          tooltip: '托管模式设置',
-          icon: const Icon(Icons.tune),
-        ),
-      ] else if (profiles.isNotEmpty) ...[
-        IconButton(
-          onPressed: () {
-            _updateProfiles(profiles);
-          },
-          icon: const Icon(Icons.sync),
-        ),
-        IconButton(
-          onPressed: () {
-            showExtend(
-              context,
-              props: const ExtendProps(forceFull: true),
-              builder: (_) {
-                return ReorderableProfilesSheet(profiles: profiles);
+    return profiles.isNotEmpty
+        ? [
+            IconButton(
+              onPressed: () {
+                _updateProfiles(profiles);
               },
-            );
-          },
-          icon: const Icon(Icons.sort),
-          iconSize: 26,
-        ),
-      ],
-    ];
+              icon: const Icon(Icons.sync),
+            ),
+            IconButton(
+              onPressed: () {
+                showSheet(
+                  context: context,
+                  builder: (_) {
+                    return ReorderableProfilesSheet(profiles: profiles);
+                  },
+                );
+              },
+              icon: const Icon(Icons.sort),
+              iconSize: 26,
+            ),
+          ]
+        : [];
   }
 
   Widget _buildFAB() {
-    if (_showNodes) {
-      return CommonFloatingActionButton(
-        onPressed: () {
-          showAddNodeView(context);
-        },
-        icon: const Icon(Icons.add),
-        label: '添加节点',
-      );
-    }
     return CommonFloatingActionButton(
       onPressed: _handleShowAddExtendPage,
       icon: const Icon(Icons.add),
       label: context.appLocalizations.addProfile,
-    );
-  }
-
-  Widget _buildProfilesBody(WidgetRef ref, ProfilesState state) {
-    final appLocalizations = context.appLocalizations;
-    if (state.profiles.isEmpty) {
-      return NullStatus(
-        label: appLocalizations.nullProfileDesc,
-        illustration: const ProfileEmptyIllustration(),
-      );
-    }
-    final spacing = 14.mAp;
-    return LayoutBuilder(
-      builder: (_, constraints) {
-        const horizontalPadding = 16.0;
-        final columns = utils.getProfilesColumns(
-          constraints.maxWidth - horizontalPadding * 2,
-        );
-        return Align(
-          alignment: Alignment.topCenter,
-          child: SingleChildScrollView(
-            key: profilesStoreKey,
-            padding: const EdgeInsets.only(
-              left: horizontalPadding,
-              right: horizontalPadding,
-              top: 16,
-              bottom: 88,
-            ),
-            child: Grid(
-              mainAxisSpacing: spacing,
-              crossAxisSpacing: spacing,
-              crossAxisCount: columns,
-              children: [
-                for (int i = 0; i < state.profiles.length; i++)
-                  GridItem(
-                    child: ProfileItem(
-                      profile: state.profiles[i],
-                      groupValue: state.currentProfileId,
-                      onChanged: (profileId) {
-                        ref
-                            .read(currentProfileIdProvider.notifier)
-                            .value = profileId;
-                      },
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 
@@ -290,19 +127,59 @@ class _ProfilesViewState extends State<ProfilesView>
         final appLocalizations = context.appLocalizations;
         final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
         final state = ref.watch(profilesStateProvider);
+        final spacing = 14.mAp;
         return CommonScaffold(
           isLoading: isLoading,
-          title: _showNodes ? '节点' : appLocalizations.profiles,
+          title: appLocalizations.profiles,
           floatingActionButton: _buildFAB(),
           actions: _buildActions(state.profiles),
-          body: PageView(
-            controller: _pageController,
-            onPageChanged: _handleSlideChanged,
-            children: [
-              _buildProfilesBody(ref, state),
-              const NodesBody(),
-            ],
-          ),
+          body: state.profiles.isEmpty
+              ? NullStatus(
+                  label: appLocalizations.nullProfileDesc,
+                  illustration: const ProfileEmptyIllustration(),
+                )
+              : LayoutBuilder(
+                  builder: (_, constraints) {
+                    const horizontalPadding = 16.0;
+                    final columns = utils.getProfilesColumns(
+                      constraints.maxWidth - horizontalPadding * 2,
+                    );
+                    return Align(
+                      alignment: Alignment.topCenter,
+                      child: SingleChildScrollView(
+                        key: profilesStoreKey,
+                        padding: const EdgeInsets.only(
+                          left: horizontalPadding,
+                          right: horizontalPadding,
+                          top: 16,
+                          bottom: 88,
+                        ),
+                        child: Grid(
+                          mainAxisSpacing: spacing,
+                          crossAxisSpacing: spacing,
+                          crossAxisCount: columns,
+                          children: [
+                            for (int i = 0; i < state.profiles.length; i++)
+                              GridItem(
+                                child: ProfileItem(
+                                  profile: state.profiles[i],
+                                  groupValue: state.currentProfileId,
+                                  onChanged: (profileId) {
+                                    ref
+                                            .read(
+                                              currentProfileIdProvider.notifier,
+                                            )
+                                            .value =
+                                        profileId;
+                                  },
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
         );
       },
     );
@@ -431,9 +308,11 @@ class ProfileItem extends StatelessWidget {
   }
 
   List<Widget> _buildUrlProfileInfo(BuildContext context) {
+    final subscriptionInfo = profile.subscriptionInfo;
     return [
       const SizedBox(height: 8),
-      ProfileSubscriptionInfoView(profile: profile),
+      if (subscriptionInfo != null)
+        SubscriptionInfoView(subscriptionInfo: subscriptionInfo),
       LastUpdateTimeText(
         lastUpdateDate: profile.lastUpdateDate,
         style: context.textTheme.labelMedium?.toLighter,
@@ -673,46 +552,16 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
     profiles = List.from(widget.profiles);
   }
 
-  void _moveTo(int oldIndex, int newIndex) {
-    if (oldIndex == newIndex) return;
-    setState(() {
-      profiles = profiles.copyAndReorder(oldIndex, newIndex);
-    });
-    globalState.container.read(profilesProvider.notifier).reorder(profiles);
-  }
-
   Widget _buildItem(int index) {
     final position = ItemPosition.get(index, profiles.length);
     final profile = profiles[index];
-    final isFirst = index == 0;
-    final isLast = index == profiles.length - 1;
     return ItemPositionProvider(
       key: Key(profile.id.toString()),
       position: position,
       child: DecorationListItem(
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: '置顶',
-              onPressed: isFirst ? null : () => _moveTo(index, 0),
-              icon: const Icon(Icons.vertical_align_top),
-              visualDensity: VisualDensity.compact,
-            ),
-            IconButton(
-              tooltip: '置底',
-              onPressed: isLast ? null : () => _moveTo(index, profiles.length - 1),
-              icon: const Icon(Icons.vertical_align_bottom),
-              visualDensity: VisualDensity.compact,
-            ),
-            ReorderableDelayedDragStartListener(
-              index: index,
-              child: const Padding(
-                padding: EdgeInsets.all(8),
-                child: Icon(Icons.drag_handle),
-              ),
-            ),
-          ],
+        trailing: ReorderableDelayedDragStartListener(
+          index: index,
+          child: const Icon(Icons.drag_handle),
         ),
         title: Text(profile.realLabel),
       ),
@@ -734,7 +583,14 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
           proxyDecorator: (child, index, animation) {
             return commonProxyDecorator(_buildItem(index), index, animation);
           },
-          onReorderItem: _moveTo,
+          onReorderItem: (oldIndex, newIndex) {
+            setState(() {
+              profiles = profiles.copyAndReorder(oldIndex, newIndex);
+            });
+            globalState.container
+                .read(profilesProvider.notifier)
+                .reorder(profiles);
+          },
           itemBuilder: (_, index) {
             return _buildItem(index);
           },
