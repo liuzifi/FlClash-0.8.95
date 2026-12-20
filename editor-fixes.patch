@@ -620,10 +620,10 @@ index 1564a72..e66d121 100644
    required String testUrl,
 diff --git a/lib/common/managed_config.dart b/lib/common/managed_config.dart
 new file mode 100644
-index 0000000..1b634cc
+index 0000000..9d06308
 --- /dev/null
 +++ b/lib/common/managed_config.dart
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,382 @@
 +import 'package:fl_clash/models/models.dart';
 +
 +/// 托管模式生成的配置文件名（同时作为配置标签）。
@@ -891,12 +891,127 @@ index 0000000..1b634cc
 +    'rules': rules,
 +  };
 +}
++
++/// 注入到外部配置时使用的托管节点手动选择组名。
++const String managedInjectGroupName = '托管节点';
++
++const Set<String> _builtinProxyNames = <String>{
++  'DIRECT',
++  'REJECT',
++  'REJECT-DROP',
++  'PASS',
++  'COMPATIBLE',
++  'GLOBAL',
++};
++
++/// 把已启用的托管节点注入到任意 Mihomo 配置中（Bettbox 风格的节点注入）。
++///
++/// 规则：
++/// - 在 `proxies` 末尾追加已启用节点；若配置中已存在同名代理则跳过，不覆盖原节点；
++/// - 确保存在「托管节点」手动选择组（包含本次注入的全部节点名）；
++/// - 对已包含真实节点的策略组做增强：
++///   - `select` 组追加「托管节点」分组入口，方便手动挑选；
++///   - `url-test` / `fallback` / `load-balance` 组追加单个节点名参与测速与故障转移；
++/// - 不修改 `rules`、DNS 等其它配置，返回新的配置 Map（不修改入参）。
++///
++/// 没有任何可注入节点时原样返回 [config]。
++Map<String, dynamic> injectManagedNodesIntoConfig({
++  required Map<String, dynamic> config,
++  required List<ProxyNode> nodes,
++}) {
++  final enabledNodes = nodes.where((node) => node.enabled).toList();
++  if (enabledNodes.isEmpty) {
++    return config;
++  }
++  _validateLandingFronts(enabledNodes);
++
++  final result = Map<String, dynamic>.from(config);
++
++  final rawProxies = result['proxies'];
++  final proxies = <Map<String, dynamic>>[
++    if (rawProxies is List)
++      for (final item in rawProxies)
++        if (item is Map) Map<String, dynamic>.from(item),
++  ];
++  final existingProxyNames = <String>{
++    for (final proxy in proxies) proxy['name']?.toString() ?? '',
++  };
++  final injectedNames = <String>[];
++  for (final node in enabledNodes) {
++    if (node.name.isEmpty || existingProxyNames.contains(node.name)) {
++      continue;
++    }
++    proxies.add(node.toProxyMap());
++    existingProxyNames.add(node.name);
++    injectedNames.add(node.name);
++  }
++  if (injectedNames.isEmpty) {
++    return config;
++  }
++  result['proxies'] = proxies;
++
++  final rawGroups = result['proxy-groups'];
++  final groups = <Map<String, dynamic>>[
++    if (rawGroups is List)
++      for (final item in rawGroups)
++        if (item is Map) Map<String, dynamic>.from(item),
++  ];
++  final existingGroupNames = <String>{
++    for (final group in groups) group['name']?.toString() ?? '',
++  };
++
++  if (!existingGroupNames.contains(managedInjectGroupName)) {
++    groups.add(<String, dynamic>{
++      'name': managedInjectGroupName,
++      'type': 'select',
++      'proxies': injectedNames,
++    });
++    existingGroupNames.add(managedInjectGroupName);
++  }
++
++  for (final group in groups) {
++    final name = group['name']?.toString() ?? '';
++    if (name == managedInjectGroupName) {
++      continue;
++    }
++    final type = group['type']?.toString() ?? '';
++    final rawList = group['proxies'];
++    if (rawList is! List) {
++      continue;
++    }
++    final list = rawList.map((item) => item.toString()).toList();
++    final hasRealEntry = list.any((item) => !_builtinProxyNames.contains(item));
++    if (!hasRealEntry) {
++      continue;
++    }
++    if (type == 'select') {
++      if (!list.contains(managedInjectGroupName)) {
++        group['proxies'] = <String>[...list, managedInjectGroupName];
++      }
++      continue;
++    }
++    if (type == 'url-test' || type == 'fallback' || type == 'load-balance') {
++      final merged = <String>[...list];
++      for (final nodeName in injectedNames) {
++        if (!merged.contains(nodeName)) {
++          merged.add(nodeName);
++        }
++      }
++      if (merged.length != list.length) {
++        group['proxies'] = merged;
++      }
++    }
++  }
++  result['proxy-groups'] = groups;
++
++  return result;
++}
 diff --git a/lib/common/node_manager.dart b/lib/common/node_manager.dart
 new file mode 100644
-index 0000000..8fc30c2
+index 0000000..4f1d0ec
 --- /dev/null
 +++ b/lib/common/node_manager.dart
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,419 @@
 +import 'dart:convert';
 +import 'dart:io';
 +import 'dart:typed_data';
@@ -1208,16 +1323,21 @@ index 0000000..8fc30c2
 +  }
 +
 +  Future<void> _syncIfManaged() async {
-+    if (!_managedEnabled) {
-+      return;
++    if (_managedEnabled) {
++      try {
++        await syncManagedProfile(apply: false);
++      } catch (error) {
++        commonPrint.log(
++          'sync managed profile failed: $error',
++          logLevel: LogLevel.warning,
++        );
++      }
 +    }
-+    try {
-+      await syncManagedProfile(apply: false);
-+    } catch (error) {
-+      commonPrint.log(
-+        'sync managed profile failed: $error',
-+        logLevel: LogLevel.warning,
-+      );
++    // 注入模式下，节点 / 选项变化后需要让当前配置重新生成并应用。
++    if (_options.injectIntoProfile) {
++      globalState.container
++          .read(setupActionProvider.notifier)
++          .applyProfileDebounce();
 +    }
 +  }
 +
@@ -2244,10 +2364,10 @@ index 78ab4e8..c90da91 100644
  export 'state.dart';
 diff --git a/lib/models/node.dart b/lib/models/node.dart
 new file mode 100644
-index 0000000..7a9f1d5
+index 0000000..2e7f10b
 --- /dev/null
 +++ b/lib/models/node.dart
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,308 @@
 +import 'dart:math';
 +
 +/// 节点用途。
@@ -2486,6 +2606,12 @@ index 0000000..7a9f1d5
 +  final bool ruleRouting;
 +  final Map<String, bool> rules;
 +
++  /// 是否把托管节点注入到「当前应用的任意配置」中（Bettbox 风格）。
++  ///
++  /// 开启后应用任何配置时，都会把已启用节点以代理 + 策略组的形式合并进去，
++  /// 无需切换到单独的「托管模式」配置；与 [autoGroup] 等生成选项互不影响。
++  final bool injectIntoProfile;
++
 +  const ManagedOptions({
 +    this.autoGroup = true,
 +    this.manualGroup = true,
@@ -2493,6 +2619,7 @@ index 0000000..7a9f1d5
 +    this.regionGroups = true,
 +    this.ruleRouting = true,
 +    this.rules = const <String, bool>{},
++    this.injectIntoProfile = false,
 +  });
 +
 +  factory ManagedOptions.fromJson(Map<String, dynamic> json) {
@@ -2507,6 +2634,7 @@ index 0000000..7a9f1d5
 +        for (final entry in rawRules.entries)
 +          entry.key.toString(): entry.value as bool? ?? true,
 +      },
++      injectIntoProfile: json['injectIntoProfile'] as bool? ?? false,
 +    );
 +  }
 +
@@ -2519,6 +2647,7 @@ index 0000000..7a9f1d5
 +    bool? regionGroups,
 +    bool? ruleRouting,
 +    Map<String, bool>? rules,
++    bool? injectIntoProfile,
 +  }) {
 +    return ManagedOptions(
 +      autoGroup: autoGroup ?? this.autoGroup,
@@ -2527,6 +2656,7 @@ index 0000000..7a9f1d5
 +      regionGroups: regionGroups ?? this.regionGroups,
 +      ruleRouting: ruleRouting ?? this.ruleRouting,
 +      rules: rules ?? this.rules,
++      injectIntoProfile: injectIntoProfile ?? this.injectIntoProfile,
 +    );
 +  }
 +
@@ -2542,6 +2672,7 @@ index 0000000..7a9f1d5
 +      'regionGroups': regionGroups,
 +      'ruleRouting': ruleRouting,
 +      'rules': rules,
++      'injectIntoProfile': injectIntoProfile,
 +    };
 +  }
 +}
@@ -2618,6 +2749,18 @@ index 1911361..a7599f7 100644
    }
  
    Future<bool?> updateExcludeFromRecents(bool value) async {
+diff --git a/lib/providers/action.dart b/lib/providers/action.dart
+index 4a1dbf3..5a66775 100644
+--- a/lib/providers/action.dart
++++ b/lib/providers/action.dart
+@@ -4,6 +4,7 @@ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/common/node_manager.dart';
+ import 'package:fl_clash/core/core.dart';
+ import 'package:fl_clash/database/database.dart';
+ import 'package:fl_clash/enum/enum.dart';
 diff --git a/lib/providers/actions/backup.dart b/lib/providers/actions/backup.dart
 index 7bab870..ba4208d 100644
 --- a/lib/providers/actions/backup.dart
@@ -2649,6 +2792,33 @@ index 7bab870..ba4208d 100644
        ref.read(davSettingProvider.notifier).update((_) => config.davProps);
        ref.read(patchClashConfigProvider.notifier).value =
            config.patchClashConfig;
+diff --git a/lib/providers/actions/setup.dart b/lib/providers/actions/setup.dart
+index 9055a90..687e58c 100644
+--- a/lib/providers/actions/setup.dart
++++ b/lib/providers/actions/setup.dart
+@@ -327,6 +327,22 @@ class SetupAction extends _$SetupAction {
+     if (scriptContent?.isNotEmpty == true) {
+       rawConfig = await handleEvaluate(scriptContent!, rawConfig);
+     }
++    if (nodeManager.options.injectIntoProfile &&
++        profileId != nodeManager.managedProfileId &&
++        nodeManager.enabledNodes.isNotEmpty) {
++      try {
++        rawConfig = injectManagedNodesIntoConfig(
++          config: rawConfig,
++          nodes: nodeManager.nodes,
++        );
++      } catch (error) {
++        // 注入失败（例如落地节点前置缺失）时回退到原始配置，避免整份配置无法应用。
++        commonPrint.log(
++          'inject managed nodes failed: $error',
++          logLevel: LogLevel.warning,
++        );
++      }
++    }
+     final directory = await appPath.profilesPath;
+     final res = makeRealProfileTask(
+       MakeRealProfileState(
 diff --git a/lib/providers/state.dart b/lib/providers/state.dart
 index 3236c5a..cc294fb 100644
 --- a/lib/providers/state.dart
@@ -3268,10 +3438,10 @@ index a35ef6a..aec53da 100644
    }
 diff --git a/lib/views/profiles/nodes.dart b/lib/views/profiles/nodes.dart
 new file mode 100644
-index 0000000..deaca03
+index 0000000..a0a6d9c
 --- /dev/null
 +++ b/lib/views/profiles/nodes.dart
-@@ -0,0 +1,1008 @@
+@@ -0,0 +1,1030 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -4211,6 +4381,25 @@ index 0000000..deaca03
 +                  ),
 +                ),
 +              ),
++              const ListHeader(title: '节点注入'),
++              Padding(
++                padding: const EdgeInsets.symmetric(horizontal: 16),
++                child: CommonCard(
++                  type: CommonCardType.filled,
++                  radius: 18,
++                  child: ListItem.toggle(
++                    title: const Text('注入到当前配置'),
++                    subtitle: const Text(
++                      '应用任意配置时自动把启用节点合并进已有策略组，'
++                      '无需切换到「托管模式」配置',
++                    ),
++                    value: options.injectIntoProfile,
++                    onChanged: (value) => _updateOptions(
++                      options.copyWith(injectIntoProfile: value),
++                    ),
++                  ),
++                ),
++              ),
 +              const ListHeader(title: '规则'),
 +              Padding(
 +                padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -4267,7 +4456,10 @@ index 0000000..deaca03
 +              Padding(
 +                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
 +                child: Text(
-+                  '规则集基于 Mihomo 内置 GEOSITE，修改后会自动重新生成托管配置。',
++                  '规则集基于 Mihomo 内置 GEOSITE，修改后会自动重新生成托管配置。'
++                  '「策略组 / 规则」仅作用于托管模式配置；'
++                  '「注入到当前配置」开启后，应用任何配置都会把启用节点合并进去，'
++                  '策略组中的「$managedInjectGroupName」分组可手动选择托管节点。',
 +                  style: textTheme.bodySmall?.copyWith(
 +                    color: colorScheme.outline,
 +                  ),
@@ -4281,7 +4473,7 @@ index 0000000..deaca03
 +  }
 +}
 diff --git a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
-index fc2be8f..31946f0 100644
+index fc2be8f..117edfc 100644
 --- a/lib/views/profiles/profiles.dart
 +++ b/lib/views/profiles/profiles.dart
 @@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -4292,7 +4484,7 @@ index fc2be8f..31946f0 100644
  import 'preview.dart';
  
  class ProfilesView extends StatefulWidget {
-@@ -26,10 +27,75 @@ class ProfilesView extends StatefulWidget {
+@@ -26,10 +27,53 @@ class ProfilesView extends StatefulWidget {
    State<ProfilesView> createState() => _ProfilesViewState();
  }
  
@@ -4302,7 +4494,6 @@ index fc2be8f..31946f0 100644
    Function? applyConfigDebounce;
    bool _isUpdating = false;
  
-+  late final PageController _pageController = PageController();
 +  late final AnimationController _flashController = AnimationController(
 +    vsync: this,
 +    duration: const Duration(milliseconds: 700),
@@ -4327,7 +4518,6 @@ index fc2be8f..31946f0 100644
 +
 +  @override
 +  void dispose() {
-+    _pageController.dispose();
 +    _flashController.dispose();
 +    super.dispose();
 +  }
@@ -4343,33 +4533,13 @@ index fc2be8f..31946f0 100644
 +
 +  void _handleToggleMode() {
 +    _flashController.forward(from: 0);
-+    _switchMode(!_showNodes);
-+  }
-+
-+  void _switchMode(bool showNodes) {
-+    if (_showNodes == showNodes) {
-+      return;
-+    }
-+    setState(() => _showNodes = showNodes);
-+    final page = showNodes ? 1 : 0;
-+    if (!_pageController.hasClients) {
-+      return;
-+    }
-+    if (MediaQuery.disableAnimationsOf(context)) {
-+      _pageController.jumpToPage(page);
-+      return;
-+    }
-+    _pageController.animateToPage(
-+      page,
-+      duration: const Duration(milliseconds: 240),
-+      curve: Curves.easeOut,
-+    );
++    setState(() => _showNodes = !_showNodes);
 +  }
 +
    // final GlobalKey _targetKey = GlobalKey();
  
    @override
-@@ -87,32 +153,79 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -87,32 +131,79 @@ class _ProfilesViewState extends State<ProfilesView> {
      _isUpdating = false;
    }
  
@@ -4470,7 +4640,7 @@ index fc2be8f..31946f0 100644
      return CommonFloatingActionButton(
        onPressed: _handleShowAddExtendPage,
        icon: const Icon(Icons.add),
-@@ -120,6 +233,56 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -120,6 +211,56 @@ class _ProfilesViewState extends State<ProfilesView> {
      );
    }
  
@@ -4527,7 +4697,7 @@ index fc2be8f..31946f0 100644
    @override
    Widget build(BuildContext context) {
      return Consumer(
-@@ -127,59 +290,19 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -127,59 +268,19 @@ class _ProfilesViewState extends State<ProfilesView> {
          final appLocalizations = context.appLocalizations;
          final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
          final state = ref.watch(profilesStateProvider);
@@ -4585,9 +4755,9 @@ index fc2be8f..31946f0 100644
 -                    );
 -                  },
 -                ),
-+          body: PageView(
-+            controller: _pageController,
-+            onPageChanged: _handleSlideChanged,
++          body: SlidePages(
++            index: _showNodes ? 1 : 0,
++            onChanged: _handleSlideChanged,
 +            children: [
 +              _buildProfilesBody(ref, state),
 +              const NodesBody(),
@@ -4596,7 +4766,7 @@ index fc2be8f..31946f0 100644
          );
        },
      );
-@@ -308,11 +431,9 @@ class ProfileItem extends StatelessWidget {
+@@ -308,11 +409,9 @@ class ProfileItem extends StatelessWidget {
    }
  
    List<Widget> _buildUrlProfileInfo(BuildContext context) {
@@ -4609,7 +4779,7 @@ index fc2be8f..31946f0 100644
        LastUpdateTimeText(
          lastUpdateDate: profile.lastUpdateDate,
          style: context.textTheme.labelMedium?.toLighter,
-@@ -552,16 +673,46 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
+@@ -552,16 +651,46 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
      profiles = List.from(widget.profiles);
    }
  
@@ -4659,7 +4829,7 @@ index fc2be8f..31946f0 100644
          ),
          title: Text(profile.realLabel),
        ),
-@@ -583,14 +734,7 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
+@@ -583,14 +712,7 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
            proxyDecorator: (child, index, animation) {
              return commonProxyDecorator(_buildItem(index), index, animation);
            },
@@ -4675,6 +4845,181 @@ index fc2be8f..31946f0 100644
            itemBuilder: (_, index) {
              return _buildItem(index);
            },
+diff --git a/lib/widgets/slide_pages.dart b/lib/widgets/slide_pages.dart
+new file mode 100644
+index 0000000..571c870
+--- /dev/null
++++ b/lib/widgets/slide_pages.dart
+@@ -0,0 +1,169 @@
++import 'package:flutter/material.dart';
++
++/// 左右滑动分页容器（与 Bettbox 的 SlidePages 交互一致）。
++///
++/// 关键点：
++/// - 切换时用 [PageController.animateToPage] 平滑滚动，滑动过程中不改写 physics；
++/// - 每页包裹 [SlideSnapshot]，滑动时对页面做快照，
++///   避免逐帧重绘整页内容（长列表页面尤其明显）导致掉帧；
++/// - 页面完全显示时关闭快照，保证页面内的状态更新能正常刷新。
++class SlidePages extends StatefulWidget {
++  final int index;
++  final ValueChanged<int> onChanged;
++  final List<Widget> children;
++  final bool animate;
++  final bool scrollable;
++
++  const SlidePages({
++    super.key,
++    required this.index,
++    required this.onChanged,
++    required this.children,
++    this.animate = true,
++    this.scrollable = true,
++  });
++
++  @override
++  State<SlidePages> createState() => _SlidePagesState();
++}
++
++class _SlidePagesState extends State<SlidePages> {
++  late final PageController _controller = PageController(
++    initialPage: widget.index,
++  );
++  late bool _scrollable = widget.scrollable;
++
++  bool get _isScrolling =>
++      _controller.hasClients && _controller.position.isScrollingNotifier.value;
++
++  bool _handleScrollEnd(ScrollEndNotification notification) {
++    if (notification.depth == 0 && _scrollable != widget.scrollable) {
++      setState(() => _scrollable = widget.scrollable);
++    }
++    return false;
++  }
++
++  @override
++  void didUpdateWidget(covariant SlidePages oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (!_isScrolling) {
++      _scrollable = widget.scrollable;
++    }
++    final index = widget.index;
++    if (oldWidget.index == index ||
++        !_controller.hasClients ||
++        _controller.page?.round() == index) {
++      return;
++    }
++    if (widget.animate && !MediaQuery.disableAnimationsOf(context)) {
++      _controller.animateToPage(
++        index,
++        duration: kTabScrollDuration,
++        curve: Curves.easeOut,
++      );
++    } else {
++      _controller.jumpToPage(index);
++    }
++  }
++
++  @override
++  void dispose() {
++    _controller.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return NotificationListener<ScrollEndNotification>(
++      onNotification: _handleScrollEnd,
++      child: PageView(
++        controller: _controller,
++        physics: _scrollable ? null : const NeverScrollableScrollPhysics(),
++        scrollBehavior: ScrollConfiguration.of(
++          context,
++        ).copyWith(scrollbars: false),
++        onPageChanged: widget.onChanged,
++        children: [
++          for (var index = 0; index < widget.children.length; index++)
++            SlideSnapshot(
++              controller: _controller,
++              position: index,
++              child: widget.children[index],
++            ),
++        ],
++      ),
++    );
++  }
++}
++
++/// 滑动期间对单个页面做快照。
++class SlideSnapshot extends StatefulWidget {
++  final PageController controller;
++  final int position;
++  final Widget child;
++
++  const SlideSnapshot({
++    super.key,
++    required this.controller,
++    required this.position,
++    required this.child,
++  });
++
++  @override
++  State<SlideSnapshot> createState() => _SlideSnapshotState();
++}
++
++class _SlideSnapshotState extends State<SlideSnapshot> {
++  final SnapshotController _snapshot = SnapshotController();
++
++  @override
++  void initState() {
++    super.initState();
++    widget.controller.addListener(_update);
++    _update();
++  }
++
++  @override
++  void didUpdateWidget(covariant SlideSnapshot oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (oldWidget.controller != widget.controller) {
++      oldWidget.controller.removeListener(_update);
++      widget.controller.addListener(_update);
++    }
++    _update();
++  }
++
++  void _update() {
++    final controller = widget.controller;
++    final metrics = controller.hasClients ? controller.position : null;
++    final offset =
++        metrics != null &&
++            metrics.hasPixels &&
++            metrics.hasViewportDimension &&
++            metrics.viewportDimension > 0
++        ? (metrics.pixels / metrics.viewportDimension - widget.position).abs()
++        : 0.0;
++    final allow = offset > 0.001 && offset < 0.999;
++    if (_snapshot.allowSnapshotting == allow) {
++      return;
++    }
++    _snapshot.allowSnapshotting = allow;
++  }
++
++  @override
++  void dispose() {
++    widget.controller.removeListener(_update);
++    _snapshot.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return SnapshotWidget(
++      controller: _snapshot,
++      mode: SnapshotMode.permissive,
++      autoresize: true,
++      child: widget.child,
++    );
++  }
++}
 diff --git a/lib/widgets/subscription_info_view.dart b/lib/widgets/subscription_info_view.dart
 index bb4cf05..4586d15 100644
 --- a/lib/widgets/subscription_info_view.dart
@@ -4812,6 +5157,18 @@ index bb4cf05..4586d15 100644
          ),
          const SizedBox(height: 4),
        ],
+diff --git a/lib/widgets/widgets.dart b/lib/widgets/widgets.dart
+index bbd916d..e9e8495 100644
+--- a/lib/widgets/widgets.dart
++++ b/lib/widgets/widgets.dart
+@@ -34,6 +34,7 @@ export 'scroll.dart';
+ export 'setting.dart';
+ export 'sheet.dart';
+ export 'side_sheet.dart';
++export 'slide_pages.dart';
+ export 'subscription_info_view.dart';
+ export 'super_grid.dart';
+ export 'tab.dart';
 diff --git a/test/common/current_node_test.dart b/test/common/current_node_test.dart
 new file mode 100644
 index 0000000..88d83aa
@@ -4969,10 +5326,10 @@ index 0000000..88d83aa
 +}
 diff --git a/test/common/managed_config_test.dart b/test/common/managed_config_test.dart
 new file mode 100644
-index 0000000..b3040ca
+index 0000000..4e5da87
 --- /dev/null
 +++ b/test/common/managed_config_test.dart
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,330 @@
 +import 'package:fl_clash/common/managed_config.dart';
 +import 'package:fl_clash/models/models.dart';
 +import 'package:test/test.dart';
@@ -5180,6 +5537,126 @@ index 0000000..b3040ca
 +      );
 +      final rules = (config['rules'] as List).cast<String>();
 +      expect(rules.last, 'MATCH,$managedDefaultGroupName');
++    });
++  });
++
++  group('injectManagedNodesIntoConfig', () {
++    Map<String, dynamic> externalConfig() {
++      return <String, dynamic>{
++        'proxies': <Map<String, dynamic>>[
++          <String, dynamic>{
++            'name': '订阅节点',
++            'type': 'ss',
++            'server': 'sub.example.com',
++            'port': 443,
++            'cipher': 'aes-128-gcm',
++            'password': 'secret',
++          },
++        ],
++        'proxy-groups': <Map<String, dynamic>>[
++          <String, dynamic>{
++            'name': '节点选择',
++            'type': 'select',
++            'proxies': <String>['订阅节点', 'DIRECT'],
++          },
++          <String, dynamic>{
++            'name': '自动测速',
++            'type': 'url-test',
++            'proxies': <String>['订阅节点'],
++            'url': 'http://www.gstatic.com/generate_204',
++            'interval': 300,
++          },
++          <String, dynamic>{
++            'name': '全部直连',
++            'type': 'select',
++            'proxies': <String>['DIRECT', 'REJECT'],
++          },
++        ],
++        'rules': <String>['MATCH,节点选择'],
++      };
++    }
++
++    test('appends proxies and links groups without touching rules', () {
++      final config = externalConfig();
++      final result = injectManagedNodesIntoConfig(
++        config: config,
++        nodes: [_regular('HK-01'), _landing('HK-落地', front: 'HK-01')],
++      );
++
++      expect(result, isNot(same(config)));
++      final proxies = _proxies(result);
++      expect(
++        proxies.map((proxy) => proxy['name']),
++        containsAll(<String>['订阅节点', 'HK-01', 'HK-落地']),
++      );
++      final landingProxy = proxies.firstWhere(
++        (proxy) => proxy['name'] == 'HK-落地',
++      );
++      expect(landingProxy['dialer-proxy'], 'HK-01');
++
++      expect(
++        _groupProxies(result, managedInjectGroupName),
++        <String>['HK-01', 'HK-落地'],
++      );
++      expect(
++        _groupProxies(result, '节点选择'),
++        <String>['订阅节点', 'DIRECT', managedInjectGroupName],
++      );
++      expect(
++        _groupProxies(result, '自动测速'),
++        <String>['订阅节点', 'HK-01', 'HK-落地'],
++      );
++      // 只有内建策略的组不注入，避免破坏 DIRECT / REJECT 组。
++      expect(
++        _groupProxies(result, '全部直连'),
++        <String>['DIRECT', 'REJECT'],
++      );
++      expect((result['rules'] as List).cast<String>(), <String>[
++        'MATCH,节点选择',
++      ]);
++    });
++
++    test('skips nodes whose name already exists in config', () {
++      final config = externalConfig();
++      final result = injectManagedNodesIntoConfig(
++        config: config,
++        nodes: [_regular('订阅节点'), _regular('HK-01')],
++      );
++
++      final names = _proxies(result).map((proxy) => proxy['name']).toList();
++      expect(names.where((name) => name == '订阅节点'), hasLength(1));
++      expect(names, contains('HK-01'));
++      expect(_groupProxies(result, managedInjectGroupName), <String>['HK-01']);
++    });
++
++    test('returns original config when there is no enabled node', () {
++      final config = externalConfig();
++      final result = injectManagedNodesIntoConfig(
++        config: config,
++        nodes: [_regular('HK-01', enabled: false)],
++      );
++
++      expect(result, same(config));
++    });
++
++    test('returns original config when all nodes are already present', () {
++      final config = externalConfig();
++      final result = injectManagedNodesIntoConfig(
++        config: config,
++        nodes: [_regular('订阅节点')],
++      );
++
++      expect(result, same(config));
++    });
++
++    test('throws when landing node front is missing', () {
++      expect(
++        () => injectManagedNodesIntoConfig(
++          config: externalConfig(),
++          nodes: [_landing('落地', front: '不存在')],
++        ),
++        throwsA(isA<StateError>()),
++      );
 +    });
 +  });
 +}
