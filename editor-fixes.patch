@@ -229,10 +229,10 @@ index 04d5a67..f8926e7 100644
  internal class NotificationModule(
      private val service: Service,
 diff --git a/lib/application.dart b/lib/application.dart
-index 81bdff6..7517b4e 100644
+index 81bdff6..cece5f6 100644
 --- a/lib/application.dart
 +++ b/lib/application.dart
-@@ -3,12 +3,14 @@ import 'dart:io';
+@@ -3,12 +3,15 @@ import 'dart:io';
  
  import 'package:connectivity_plus/connectivity_plus.dart';
  import 'package:fl_clash/common/common.dart';
@@ -240,6 +240,7 @@ index 81bdff6..7517b4e 100644
  import 'package:fl_clash/l10n/l10n.dart';
  import 'package:fl_clash/manager/hotkey_manager.dart';
  import 'package:fl_clash/manager/manager.dart';
++import 'package:fl_clash/models/models.dart';
  import 'package:fl_clash/plugins/app.dart';
  import 'package:fl_clash/providers/providers.dart';
  import 'package:fl_clash/state.dart';
@@ -247,7 +248,7 @@ index 81bdff6..7517b4e 100644
  import 'package:flutter/material.dart';
  import 'package:flutter/services.dart';
  import 'package:flutter_localizations/flutter_localizations.dart';
-@@ -28,6 +30,8 @@ class ApplicationState extends ConsumerState<Application>
+@@ -28,6 +31,8 @@ class ApplicationState extends ConsumerState<Application>
    Timer? _autoUpdateProfilesTaskTimer;
    bool _preHasVpn = false;
    bool _isPaused = false;
@@ -256,7 +257,7 @@ index 81bdff6..7517b4e 100644
  
    final _pageTransitionsTheme = const PageTransitionsTheme(
      builders: <TargetPlatform, PageTransitionsBuilder>{
-@@ -58,10 +62,136 @@ class ApplicationState extends ConsumerState<Application>
+@@ -58,10 +63,136 @@ class ApplicationState extends ConsumerState<Application>
        }
        _autoUpdateProfilesTask();
        _initLink();
