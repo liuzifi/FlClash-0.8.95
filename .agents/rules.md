@@ -78,3 +78,14 @@ Do not manually edit generated files under:
 - `lib/l10n/intl/`
 
 After schema, model, or provider changes, run build generation and include focused tests when behavior changes.
+
+## Editor Fixes Patch Guard
+
+All custom source edits live only in `editor-fixes.patch` and are applied by CI in the "Apply editor fixes patch" step. A recurring bug was that commits were pushed or builds were dispatched before the patch was regenerated/pushed, so released APKs silently missed features.
+
+- Register every changed source file's feature markers in `patch-manifest.json` (`features[].markers`). `sourceRoots` are `android/app/src/main/kotlin/`, `android/service/src/main/java/`, `lib/`, and `test/`; never put workflow, pubspec, release notes, docs, manifest, or tool files into the patch.
+- Before committing or releasing: run `node tool/patch.cjs generate`, which refreshes `editor-fixes.patch` from source roots, syncs `patch-manifest.json` `files`, and runs `verify`.
+- `node tool/patch.cjs verify` must pass: patch file list equals manifest `files`, every file is allowed and covered by at least one feature marker, all markers exist in the patched worktree, and the patch reverse-applies.
+- CI runs `node tool/patch.cjs verify` immediately after applying the patch and release notes include `node tool/patch.cjs fingerprint`; a missing feature marker or stale manifest fails the build.
+- Release with `node tool/patch.cjs release --message "<msg>" --version X.Y.Z`: it generates and verifies the patch, commits staged files, pushes `origin main`, confirms remote HEAD equals local HEAD, then dispatches `build-android-apk.yaml` and waits for the run. Never dispatch a build before push completes.
+- When adding or modifying a feature, update both the feature marker (or add a new feature entry) and `release_features.md` in the same commit as the regenerated patch.

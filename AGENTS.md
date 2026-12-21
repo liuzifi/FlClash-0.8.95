@@ -37,6 +37,9 @@ Read these only when the task touches their area:
   requests.
 - Follow `analysis_options.yaml`, especially single quotes, trailing commas, `child:` last, no `print()`, const/final
   preferences, and declared return types.
+- After adding or changing any custom feature, register its markers in `patch-manifest.json` and run
+  `node tool/patch.cjs generate` + `node tool/patch.cjs verify`; release only via `node tool/patch.cjs release`
+  (generate → commit → push → confirm remote HEAD → dispatch build). See `.agents/rules.md` "Editor Fixes Patch Guard".
 - For CI parity, verify with `flutter pub get`, `flutter analyze --no-fatal-infos`, and
   `flutter test --reporter expanded` when practical.
 

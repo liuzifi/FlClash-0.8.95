@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "patch": "editor-fixes.patch",
+  "sourceRoots": [
+    "android/app/src/main/kotlin/",
+    "android/service/src/main/java/",
+    "lib/",
+    "test/"
+  ],
+  "forbidden": [
+    ".github/",
+    "pubspec.yaml",
+    "pubspec.lock",
+    "release_features.md",
+    "editor-fixes.patch",
+    "patch-manifest.json",
+    "tool/",
+    "docs/"
+  ],
+  "files": [
+    "android/app/src/main/kotlin/com/follow/clash/MainActivity.kt",
+    "android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt",
+    "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
+    "lib/application.dart",
+    "lib/common/common.dart",
+    "lib/common/compute.dart",
+    "lib/common/managed_config.dart",
+    "lib/common/node_manager.dart",
+    "lib/common/node_parser.dart",
+    "lib/common/preferences.dart",
+    "lib/models/common.dart",
+    "lib/models/models.dart",
+    "lib/models/node.dart",
+    "lib/plugins/app.dart",
+    "lib/providers/action.dart",
+    "lib/providers/actions/backup.dart",
+    "lib/providers/actions/setup.dart",
+    "lib/providers/state.dart",
+    "lib/state.dart",
+    "lib/views/backup_and_restore.dart",
+    "lib/views/profiles/add.dart",
+    "lib/views/profiles/nodes.dart",
+    "lib/views/profiles/profiles.dart",
+    "lib/widgets/slide_pages.dart",
+    "lib/widgets/subscription_info_view.dart",
+    "lib/widgets/widgets.dart",
+    "test/common/current_node_test.dart",
+    "test/common/managed_config_test.dart",
+    "test/common/node_parser_test.dart",
+    "test/common/proxy_switch_test.dart",
+    "test/models/node_test.dart"
+  ],
+  "features": [
+    {
+      "id": "managed-mode",
+      "title": "托管模式独立配置、自动重建与关闭恢复",
+      "markers": [
+        {
+          "file": "lib/common/node_manager.dart",
+          "text": "Future<void> setManagedEnabled(bool enabled)"
+        },
+        {
+          "file": "lib/common/node_manager.dart",
+          "text": "Future<void> _restoreProfileAfterManaged()"
+        },
+        {
+          "file": "lib/common/managed_config.dart",
+          "text": "buildManagedConfig({"
+        },
+        {
+          "file": "lib/models/node.dart",
+          "text": "class ManagedOptions"
+        },
+        {
+          "file": "lib/providers/actions/setup.dart",
+          "text": "injectManagedNodesIntoConfig("
+        },
+        {
+          "file": "lib/state.dart",
+          "text": "syncManagedProfile(apply: true)"
+        },
+        {
+          "file": "lib/views/profiles/nodes.dart",
+          "text": "class ManagedOptionsView"
+        },
+        {
+          "file": "lib/common/common.dart",
+          "text": "export 'managed_config.dart';"
+        },
+        {
+          "file": "lib/models/models.dart",
+          "text": "export 'node.dart';"
+        },
+        {
+          "file": "lib/providers/action.dart",
+          "text": "node_manager.dart"
+        },
+        {
+          "file": "test/common/managed_config_test.dart",
+          "text": "group('buildManagedConfig"
+        },
+        {
+          "file": "test/models/node_test.dart",
+          "text": "group('NodeRole.parse'"
+        }
+      ]
+    },
+    {
+      "id": "node-parser",
+      "title": "节点链接解析与去重命名",
+      "markers": [
+        {
+          "file": "lib/common/node_parser.dart",
+          "text": "class NodeParseResult"
+        },
+        {
+          "file": "lib/views/profiles/add.dart",
+          "text": "AddNodeView("
+        },
+        {
+          "file": "test/common/node_parser_test.dart",
+          "text": "group('parseNodes"
+        }
+      ]
+    },
+    {
+      "id": "slide-pages",
+      "title": "配置页节点页快照分页平滑切换",
+      "markers": [
+        {
+          "file": "lib/widgets/slide_pages.dart",
+          "text": "class SlidePages"
+        },
+        {
+          "file": "lib/widgets/widgets.dart",
+          "text": "export 'slide_pages.dart';"
+        },
+        {
+          "file": "lib/views/profiles/profiles.dart",
+          "text": "SlidePages("
+        }
+      ]
+    },
+    {
+      "id": "subscription-info",
+      "title": "配置页订阅节点数量展示",
+      "markers": [
+        {
+          "file": "lib/widgets/subscription_info_view.dart",
+          "text": "class ProfileSubscriptionInfoView"
+        }
+      ]
+    },
+    {
+      "id": "proxy-switch",
+      "title": "当前节点与快捷切换节点",
+      "markers": [
+        {
+          "file": "lib/common/compute.dart",
+          "text": "computeSwitchProxyPlan("
+        },
+        {
+          "file": "lib/application.dart",
+          "text": "_switchNode"
+        },
+        {
+          "file": "lib/plugins/app.dart",
+          "text": "consumePendingShortcut"
+        },
+        {
+          "file": "android/app/src/main/kotlin/com/follow/clash/MainActivity.kt",
+          "text": "handleShortcutIntent"
+        },
+        {
+          "file": "android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt",
+          "text": "dispatchShortcut"
+        },
+        {
+          "file": "lib/providers/state.dart",
+          "text": "currentNodeNameProvider"
+        },
+        {
+          "file": "test/common/current_node_test.dart",
+          "text": "computeCurrentNodeName"
+        },
+        {
+          "file": "test/common/proxy_switch_test.dart",
+          "text": "computeSwitchProxyPlan"
+        }
+      ]
+    },
+    {
+      "id": "notification",
+      "title": "通知栏标题与停止文案",
+      "markers": [
+        {
+          "file": "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
+          "text": "stopText"
+        }
+      ]
+    },
+    {
+      "id": "dav-sources",
+      "title": "WebDAV 多来源备份与恢复",
+      "markers": [
+        {
+          "file": "lib/models/common.dart",
+          "text": "class DAVSource"
+        },
+        {
+          "file": "lib/common/preferences.dart",
+          "text": "saveDavSettings"
+        },
+        {
+          "file": "lib/providers/actions/backup.dart",
+          "text": "davSources"
+        },
+        {
+          "file": "lib/views/backup_and_restore.dart",
+          "text": "WebDAVFormDialog"
+        }
+      ]
+    }
+  ]
+}

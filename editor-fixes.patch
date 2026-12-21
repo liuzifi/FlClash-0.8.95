@@ -1008,10 +1008,10 @@ index 0000000..9d06308
 +}
 diff --git a/lib/common/node_manager.dart b/lib/common/node_manager.dart
 new file mode 100644
-index 0000000..4f1d0ec
+index 0000000..539d0c1
 --- /dev/null
 +++ b/lib/common/node_manager.dart
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,484 @@
 +import 'dart:convert';
 +import 'dart:io';
 +import 'dart:typed_data';
@@ -1037,6 +1037,7 @@ index 0000000..4f1d0ec
 +  List<ProxyNode> _nodes = const [];
 +  ManagedOptions _options = const ManagedOptions();
 +  int? _managedProfileId;
++  int? _profileIdBeforeManaged;
 +  bool _managedEnabled = false;
 +  bool _initialized = false;
 +  bool _syncing = false;
@@ -1086,6 +1087,9 @@ index 0000000..4f1d0ec
 +            _managedProfileId = int.tryParse(
 +              map['managedProfileId']?.toString() ?? '',
 +            );
++            _profileIdBeforeManaged = int.tryParse(
++              map['profileIdBeforeManaged']?.toString() ?? '',
++            );
 +            _managedEnabled = map['managedEnabled'] as bool? ?? false;
 +            final rawOptions = map['options'];
 +            _options = rawOptions is Map
@@ -1120,6 +1124,7 @@ index 0000000..4f1d0ec
 +      final content = jsonEncode(<String, dynamic>{
 +        'version': _version,
 +        'managedProfileId': _managedProfileId,
++        'profileIdBeforeManaged': _profileIdBeforeManaged,
 +        'managedEnabled': _managedEnabled,
 +        'options': _options.toJson(),
 +        'nodes': _nodes.map((node) => node.toJson()).toList(),
@@ -1306,13 +1311,71 @@ index 0000000..4f1d0ec
 +    if (_managedEnabled == enabled) {
 +      return;
 +    }
-+    _managedEnabled = enabled;
-+    await _save();
-+    _notify();
 +    if (!enabled) {
++      _managedEnabled = false;
++      await _save();
++      _notify();
++      await _restoreProfileAfterManaged();
 +      return;
 +    }
-+    await syncManagedProfile(apply: true);
++    final container = globalState.container;
++    final currentId = container.read(currentProfileIdProvider);
++    final managedId = _findManagedProfile(
++      container.read(profilesProvider),
++    )?.id;
++    if (currentId != null && currentId != managedId) {
++      _profileIdBeforeManaged = currentId;
++    }
++    _managedEnabled = true;
++    await _save();
++    _notify();
++    try {
++      await syncManagedProfile(apply: true);
++    } catch (_) {
++      _managedEnabled = false;
++      await _save();
++      _notify();
++      rethrow;
++    }
++    if (_lastSyncError != null) {
++      _managedEnabled = false;
++      await _save();
++      _notify();
++    }
++  }
++
++  /// 关闭托管模式后，把当前配置切回启用托管模式前的配置并重新应用。
++  Future<void> _restoreProfileAfterManaged() async {
++    final container = globalState.container;
++    final profiles = container.read(profilesProvider);
++    final managedId = _findManagedProfile(profiles)?.id ?? _managedProfileId;
++    final currentId = container.read(currentProfileIdProvider);
++    if (managedId == null || currentId != managedId) {
++      return;
++    }
++    final previousId = _profileIdBeforeManaged;
++    Profile? target;
++    if (previousId != null) {
++      for (final profile in profiles) {
++        if (profile.id == previousId && profile.id != managedId) {
++          target = profile;
++          break;
++        }
++      }
++    }
++    if (target == null) {
++      for (final profile in profiles) {
++        if (profile.id != managedId) {
++          target = profile;
++          break;
++        }
++      }
++    }
++    if (target == null) {
++      return;
++    }
++    container.read(currentProfileIdProvider.notifier).value = target.id;
++    container.read(setupActionProvider.notifier).applyProfileDebounce();
 +  }
 +
 +  Future<void> setOptions(ManagedOptions options) async {
@@ -1366,18 +1429,20 @@ index 0000000..4f1d0ec
 +      if (profile == null) {
 +        profile = Profile.normal(label: managedProfileLabel);
 +      }
-+      if (!isNew && await _isFileMatched(profile, content)) {
-+        _managedProfileId = profile.id;
-+        await _save();
-+        return;
-+      }
-+      final bytes = Uint8List.fromList(utf8.encode(content));
-+      final saved = await profile.saveFile(bytes);
-+      _managedProfileId = saved.id;
-+      await _save();
 +      final notifier = container.read(profilesActionProvider.notifier);
-+      if (isNew) {
-+        notifier.putProfile(saved);
++      late final Profile saved;
++      if (!isNew && await _isFileMatched(profile, content)) {
++        saved = profile;
++        _managedProfileId = saved.id;
++        await _save();
++      } else {
++        final bytes = Uint8List.fromList(utf8.encode(content));
++        saved = await profile.saveFile(bytes);
++        _managedProfileId = saved.id;
++        await _save();
++        if (isNew) {
++          notifier.putProfile(saved);
++        }
 +      }
 +      if (apply) {
 +        final currentId = container.read(currentProfileIdProvider);
@@ -2874,7 +2939,7 @@ index 3236c5a..cc294fb 100644
      stopText: currentAppLocalizations.stop,
      crashlytics: crashlytics,
 diff --git a/lib/state.dart b/lib/state.dart
-index 86615b3..0857487 100644
+index 86615b3..edff6b0 100644
 --- a/lib/state.dart
 +++ b/lib/state.dart
 @@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
@@ -2897,7 +2962,7 @@ index 86615b3..0857487 100644
      container.read(initProvider.notifier).value = true;
 +    if (nodeManager.managedEnabled) {
 +      try {
-+        await nodeManager.syncManagedProfile();
++        await nodeManager.syncManagedProfile(apply: true);
 +      } catch (error) {
 +        commonPrint.log(
 +          'sync managed profile failed: $error',
@@ -3438,10 +3503,10 @@ index a35ef6a..aec53da 100644
    }
 diff --git a/lib/views/profiles/nodes.dart b/lib/views/profiles/nodes.dart
 new file mode 100644
-index 0000000..a0a6d9c
+index 0000000..a7c1f4a
 --- /dev/null
 +++ b/lib/views/profiles/nodes.dart
-@@ -0,0 +1,1030 @@
+@@ -0,0 +1,1032 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -3605,13 +3670,15 @@ index 0000000..a0a6d9c
 +        globalState.showNotifier(error);
 +        return;
 +      }
-+      globalState.showNotifier(value ? '已启用托管模式' : '已关闭托管模式');
++      globalState.showNotifier(
++        value ? '已启用托管模式，当前使用「$managedProfileLabel」独立配置' : '已关闭托管模式，已恢复原配置',
++      );
 +    });
 +  }
 +
 +  Future<void> _handleSyncManaged() async {
 +    await runNodeAction(() async {
-+      await nodeManager.syncManagedProfile();
++      await nodeManager.syncManagedProfile(apply: nodeManager.managedEnabled);
 +      final error = nodeManager.lastSyncError;
 +      if (error != null && error.isNotEmpty) {
 +        globalState.showNotifier(error);
@@ -3771,8 +3838,8 @@ index 0000000..a0a6d9c
 +            title: const Text('托管模式'),
 +            subtitle: Text(
 +              nodeManager.managedEnabled
-+                  ? '使用 ${nodeManager.enabledCount} 个启用节点生成「$managedProfileLabel」配置'
-+                  : '开启后自动生成并应用「$managedProfileLabel」配置',
++                  ? '当前使用 ${nodeManager.enabledCount} 个启用节点生成的「$managedProfileLabel」独立配置'
++                  : '开启后生成「$managedProfileLabel」独立配置并切换应用，关闭后恢复原配置',
 +            ),
 +            value: nodeManager.managedEnabled,
 +            onChanged: _handling ? null : _handleToggleManaged,
