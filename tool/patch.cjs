@@ -230,6 +230,7 @@ async function ghApi(token, method, apiPath, body) {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30000),
   });
   const text = await response.text();
   if (!response.ok) {
