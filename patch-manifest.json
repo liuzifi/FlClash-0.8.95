@@ -4,6 +4,7 @@
   "sourceRoots": [
     "android/app/src/main/kotlin/",
     "android/service/src/main/java/",
+    "arb/",
     "lib/",
     "test/"
   ],
@@ -21,35 +22,88 @@
     "android/app/src/main/kotlin/com/follow/clash/MainActivity.kt",
     "android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt",
     "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
+    "arb/intl_en.arb",
+    "arb/intl_ja.arb",
+    "arb/intl_ru.arb",
+    "arb/intl_zh_CN.arb",
     "lib/application.dart",
     "lib/common/common.dart",
     "lib/common/compute.dart",
+    "lib/common/dns_validator.dart",
+    "lib/common/editor_draft.dart",
+    "lib/common/favorite_proxies.dart",
+    "lib/common/geo_mirror.dart",
+    "lib/common/light_mode.dart",
     "lib/common/managed_config.dart",
     "lib/common/node_manager.dart",
     "lib/common/node_parser.dart",
+    "lib/common/path.dart",
+    "lib/common/pinyin.dart",
     "lib/common/preferences.dart",
+    "lib/common/yaml_folding.dart",
+    "lib/common/yaml_outline.dart",
+    "lib/enum/enum.dart",
+    "lib/l10n/intl/messages_en.dart",
+    "lib/l10n/intl/messages_ja.dart",
+    "lib/l10n/intl/messages_ru.dart",
+    "lib/l10n/intl/messages_zh_CN.dart",
+    "lib/l10n/l10n.dart",
+    "lib/manager/android_manager.dart",
     "lib/models/common.dart",
+    "lib/models/config.dart",
+    "lib/models/generated/config.g.dart",
     "lib/models/models.dart",
     "lib/models/node.dart",
+    "lib/pages/editor.dart",
     "lib/plugins/app.dart",
     "lib/providers/action.dart",
     "lib/providers/actions/backup.dart",
     "lib/providers/actions/proxies.dart",
     "lib/providers/actions/setup.dart",
+    "lib/providers/favorite_proxies.dart",
+    "lib/providers/light_mode.dart",
+    "lib/providers/providers.dart",
     "lib/providers/state.dart",
     "lib/state.dart",
+    "lib/views/access.dart",
+    "lib/views/application_setting.dart",
     "lib/views/backup_and_restore.dart",
+    "lib/views/config/advanced.dart",
+    "lib/views/config/dns.dart",
+    "lib/views/config/scripts.dart",
+    "lib/views/dashboard/widgets/add_profile.dart",
+    "lib/views/dashboard/widgets/current_profile.dart",
+    "lib/views/dashboard/widgets/favorite_proxies.dart",
+    "lib/views/dashboard/widgets/widgets.dart",
     "lib/views/profiles/add.dart",
+    "lib/views/profiles/edit.dart",
     "lib/views/profiles/nodes.dart",
     "lib/views/profiles/profiles.dart",
+    "lib/views/proxies/card.dart",
+    "lib/views/proxies/list.dart",
+    "lib/views/resources.dart",
+    "lib/views/settings_search.dart",
+    "lib/views/tools.dart",
+    "lib/widgets/input.dart",
+    "lib/widgets/scaffold.dart",
     "lib/widgets/slide_pages.dart",
     "lib/widgets/subscription_info_view.dart",
     "lib/widgets/widgets.dart",
     "test/common/current_node_test.dart",
+    "test/common/dns_validator_test.dart",
+    "test/common/editor_draft_test.dart",
+    "test/common/favorite_proxies_test.dart",
+    "test/common/geo_mirror_test.dart",
+    "test/common/light_mode_test.dart",
     "test/common/managed_config_test.dart",
     "test/common/node_parser_test.dart",
+    "test/common/pinyin_test.dart",
     "test/common/proxy_switch_test.dart",
-    "test/models/node_test.dart"
+    "test/common/yaml_folding_test.dart",
+    "test/common/yaml_outline_test.dart",
+    "test/models/node_test.dart",
+    "test/providers/filter_groups_test.dart",
+    "test/views/settings_search_test.dart"
   ],
   "features": [
     {
@@ -170,15 +224,31 @@
     },
     {
       "id": "proxy-switch",
-      "title": "当前节点与快捷切换节点",
+      "title": "当前节点与快捷切换节点（核心真实 now 优先 + 切换结果校验）",
       "markers": [
         {
           "file": "lib/common/compute.dart",
           "text": "computeSwitchProxyPlan("
         },
         {
+          "file": "lib/common/compute.dart",
+          "text": "preferCore"
+        },
+        {
           "file": "lib/application.dart",
           "text": "_switchNode"
+        },
+        {
+          "file": "lib/application.dart",
+          "text": "computeCurrentNodeName("
+        },
+        {
+          "file": "lib/application.dart",
+          "text": "preferCore: true"
+        },
+        {
+          "file": "lib/providers/state.dart",
+          "text": "preferCore: true"
         },
         {
           "file": "lib/plugins/app.dart",
@@ -220,7 +290,7 @@
     },
     {
       "id": "notification",
-      "title": "通知栏两行显示配置名与当前节点",
+      "title": "通知栏两行显示配置名与核心真实节点并随切换更新",
       "markers": [
         {
           "file": "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
@@ -273,6 +343,292 @@
         {
           "file": "lib/views/backup_and_restore.dart",
           "text": "WebDAVFormDialog"
+        }
+      ]
+    },
+    {
+      "id": "restore-snapshot",
+      "title": "恢复前自动快照与撤销上次恢复",
+      "markers": [
+        {
+          "file": "lib/common/path.dart",
+          "text": "Future<String> get preRestoreSnapshotPath async {"
+        },
+        {
+          "file": "lib/providers/actions/backup.dart",
+          "text": "Future<void> undoLastRestore() async {"
+        },
+        {
+          "file": "lib/views/backup_and_restore.dart",
+          "text": "await action.undoLastRestore();"
+        }
+      ]
+    },
+    {
+      "id": "yaml-editor",
+      "title": "YAML 编辑器增强：大纲、折叠、替换/跳转行、草稿恢复与配置校验",
+      "markers": [
+        {
+          "file": "lib/pages/editor.dart",
+          "text": "Future<void> showEditorError(String message) async {"
+        },
+        {
+          "file": "lib/pages/editor.dart",
+          "text": "_activeEditors"
+        },
+        {
+          "file": "lib/common/yaml_outline.dart",
+          "text": "class OutlineItem {"
+        },
+        {
+          "file": "lib/common/yaml_folding.dart",
+          "text": "List<FoldRange> computeYamlFoldRanges(List<String> lines) {"
+        },
+        {
+          "file": "lib/common/editor_draft.dart",
+          "text": "class EditorDraft {"
+        },
+        {
+          "file": "lib/views/profiles/edit.dart",
+          "text": "draftKey: 'profile_${widget.profile.id}'"
+        },
+        {
+          "file": "lib/views/config/scripts.dart",
+          "text": "draftKey: 'script_${id ?? 'new'}'"
+        },
+        {
+          "file": "lib/widgets/input.dart",
+          "text": "final String? Function(String value)? itemValidator;"
+        },
+        {
+          "file": "test/common/yaml_outline_test.dart",
+          "text": "outlineFromProxiesTests()"
+        },
+        {
+          "file": "test/common/yaml_folding_test.dart",
+          "text": "computeYamlFoldRanges"
+        },
+        {
+          "file": "test/common/editor_draft_test.dart",
+          "text": "stale draft (base changed) is dropped and deleted"
+        }
+      ]
+    },
+    {
+      "id": "dns-validation",
+      "title": "DNS 服务器校验、DNS 覆盖未启用提示与网络/DNS 设置页拆分",
+      "markers": [
+        {
+          "file": "lib/common/dns_validator.dart",
+          "text": "bool isValidDnsServer(String input) {"
+        },
+        {
+          "file": "lib/views/config/dns.dart",
+          "text": "class DnsNotAppliedBanner extends ConsumerWidget {"
+        },
+        {
+          "file": "lib/views/config/advanced.dart",
+          "text": "class NetworkSettingView extends StatelessWidget {"
+        },
+        {
+          "file": "lib/views/config/advanced.dart",
+          "text": "class DnsSettingView extends StatelessWidget {"
+        },
+        {
+          "file": "test/common/dns_validator_test.dart",
+          "text": "test('invalid dns servers'"
+        }
+      ]
+    },
+    {
+      "id": "favorite-proxies",
+      "title": "节点收藏与仪表盘收藏卡片",
+      "markers": [
+        {
+          "file": "lib/common/favorite_proxies.dart",
+          "text": "class FavoriteProxy {"
+        },
+        {
+          "file": "lib/providers/favorite_proxies.dart",
+          "text": "class FavoriteProxiesNotifier extends Notifier<FavoriteMap> {"
+        },
+        {
+          "file": "lib/views/dashboard/widgets/favorite_proxies.dart",
+          "text": "class FavoriteProxiesCard extends ConsumerStatefulWidget {"
+        },
+        {
+          "file": "lib/views/proxies/card.dart",
+          "text": "class _FavoriteStar extends ConsumerWidget {"
+        },
+        {
+          "file": "test/common/favorite_proxies_test.dart",
+          "text": "test('toggle adds then removes, keeping order'"
+        }
+      ]
+    },
+    {
+      "id": "dashboard-cards",
+      "title": "仪表盘当前配置/快捷添加卡片与策略组搜索折叠",
+      "markers": [
+        {
+          "file": "lib/views/dashboard/widgets/current_profile.dart",
+          "text": "class CurrentProfileCard extends ConsumerWidget {"
+        },
+        {
+          "file": "lib/views/dashboard/widgets/add_profile.dart",
+          "text": "class AddProfileCard extends StatelessWidget {"
+        },
+        {
+          "file": "lib/views/dashboard/widgets/widgets.dart",
+          "text": "export 'current_profile.dart';"
+        },
+        {
+          "file": "lib/models/config.dart",
+          "text": "DashboardWidget.currentProfile,"
+        },
+        {
+          "file": "lib/models/generated/config.g.dart",
+          "text": "DashboardWidget.currentProfile: 'currentProfile',"
+        },
+        {
+          "file": "lib/enum/enum.dart",
+          "text": "currentProfile(GridItem(crossAxisCellCount: 8, child: CurrentProfileCard())),"
+        },
+        {
+          "file": "lib/views/proxies/list.dart",
+          "text": "_searchCollapsed"
+        },
+        {
+          "file": "test/providers/filter_groups_test.dart",
+          "text": "test('matches node names by pinyin initials'"
+        }
+      ]
+    },
+    {
+      "id": "geo-mirror",
+      "title": "Geo 资源镜像预设与一键全部更新",
+      "markers": [
+        {
+          "file": "lib/common/geo_mirror.dart",
+          "text": "class GeoMirrorPreset {"
+        },
+        {
+          "file": "lib/views/resources.dart",
+          "text": "class _MirrorPresetItem extends ConsumerWidget {"
+        },
+        {
+          "file": "test/common/geo_mirror_test.dart",
+          "text": "test('detects presets and custom'"
+        }
+      ]
+    },
+    {
+      "id": "light-mode",
+      "title": "轻量模式：后台延时关闭界面仅保留内核",
+      "markers": [
+        {
+          "file": "lib/common/light_mode.dart",
+          "text": "class LightModeScheduler {"
+        },
+        {
+          "file": "lib/providers/light_mode.dart",
+          "text": "class LightModeSettingNotifier extends Notifier<LightModeSetting> {"
+        },
+        {
+          "file": "lib/manager/android_manager.dart",
+          "text": "Future<void> _enterLightMode() async {"
+        },
+        {
+          "file": "lib/manager/android_manager.dart",
+          "text": "await app?.finishActivity();"
+        },
+        {
+          "file": "lib/views/application_setting.dart",
+          "text": "class LightModeItem extends ConsumerWidget {"
+        },
+        {
+          "file": "lib/providers/providers.dart",
+          "text": "export 'light_mode.dart';"
+        },
+        {
+          "file": "test/common/light_mode_test.dart",
+          "text": "group('scheduler'"
+        }
+      ]
+    },
+    {
+      "id": "pinyin-search",
+      "title": "拼音搜索、设置项搜索与搜索栏 AppBar 高度适配",
+      "markers": [
+        {
+          "file": "lib/common/pinyin.dart",
+          "text": "bool matchesWithPinyin(String text, String query) {"
+        },
+        {
+          "file": "lib/views/access.dart",
+          "text": "matchesWithPinyin(package.label, query)"
+        },
+        {
+          "file": "lib/views/settings_search.dart",
+          "text": "class SettingsSearchEntry {"
+        },
+        {
+          "file": "lib/views/tools.dart",
+          "text": "Widget _buildSearchField() {"
+        },
+        {
+          "file": "lib/widgets/scaffold.dart",
+          "text": "widget.appBar?.preferredSize ?? const Size.fromHeight(kToolbarHeight),"
+        },
+        {
+          "file": "test/common/pinyin_test.dart",
+          "text": "test('pinyinInitials converts han characters and keeps others'"
+        },
+        {
+          "file": "test/views/settings_search_test.dart",
+          "text": "test('matches pinyin initials'"
+        }
+      ]
+    },
+    {
+      "id": "i18n",
+      "title": "多语言文案（英/日/俄/简中）同步",
+      "markers": [
+        {
+          "file": "arb/intl_en.arb",
+          "text": "\"goToLine\": \"Go to line\","
+        },
+        {
+          "file": "arb/intl_ja.arb",
+          "text": "\"goToLine\": \"行へ移動\","
+        },
+        {
+          "file": "arb/intl_ru.arb",
+          "text": "\"goToLine\": \"Перейти к строке\","
+        },
+        {
+          "file": "arb/intl_zh_CN.arb",
+          "text": "\"goToLine\": \"跳转到行\","
+        },
+        {
+          "file": "lib/l10n/intl/messages_en.dart",
+          "text": "\"goToLine\": MessageLookupByLibrary.simpleMessage(\"Go to line\"),"
+        },
+        {
+          "file": "lib/l10n/intl/messages_ja.dart",
+          "text": "\"goToLine\": MessageLookupByLibrary.simpleMessage(\"行へ移動\"),"
+        },
+        {
+          "file": "lib/l10n/intl/messages_ru.dart",
+          "text": "\"goToLine\": MessageLookupByLibrary.simpleMessage(\"Перейти к строке\"),"
+        },
+        {
+          "file": "lib/l10n/intl/messages_zh_CN.dart",
+          "text": "\"goToLine\": MessageLookupByLibrary.simpleMessage(\"跳转到行\"),"
+        },
+        {
+          "file": "lib/l10n/l10n.dart",
+          "text": "String get goToLine {"
         }
       ]
     }
