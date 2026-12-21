@@ -187,7 +187,7 @@ index 6e075b4..6a961aa 100644
      }
  }
 diff --git a/android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt b/android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt
-index 04d5a67..9c76914 100644
+index 04d5a67..f8926e7 100644
 --- a/android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt
 +++ b/android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt
 @@ -15,11 +15,9 @@ import com.follow.clash.common.quickIntent
@@ -202,9 +202,11 @@ index 04d5a67..9c76914 100644
  import kotlinx.coroutines.CoroutineScope
  import kotlinx.coroutines.delay
  import kotlinx.coroutines.flow.combine
-@@ -33,15 +31,10 @@ import kotlinx.coroutines.launch
+@@ -32,16 +30,19 @@ import kotlinx.coroutines.launch
+ 
  private data class ExtendedNotificationParams(
      val title: String,
++    val contentText: String?,
      val stopText: String,
 -    val contentText: String,
  )
@@ -215,21 +217,19 @@ index 04d5a67..9c76914 100644
 -        stopText,
 -        Core.getSpeedTrafficText(onlyStatisticsProxy),
 -    )
-+    get() = ExtendedNotificationParams(title, stopText)
++    get() {
++        val lines = title.split('\n', limit = 2)
++        return ExtendedNotificationParams(
++            title = lines.first().trim(),
++            contentText = lines.getOrNull(1)?.trim()?.takeIf(String::isNotEmpty),
++            stopText = stopText,
++        )
++    }
  
  internal class NotificationModule(
      private val service: Service,
-@@ -104,7 +97,7 @@ internal class NotificationModule(
-         service.startForeground(
-             with(notificationBuilder) {
-                 setContentTitle(params.title)
--                setContentText(params.contentText)
-+                setContentText(params.title)
-                 clearActions()
-                 addAction(
-                     0,
 diff --git a/lib/application.dart b/lib/application.dart
-index 81bdff6..7d1dbed 100644
+index 81bdff6..7517b4e 100644
 --- a/lib/application.dart
 +++ b/lib/application.dart
 @@ -3,12 +3,14 @@ import 'dart:io';
@@ -256,7 +256,7 @@ index 81bdff6..7d1dbed 100644
  
    final _pageTransitionsTheme = const PageTransitionsTheme(
      builders: <TargetPlatform, PageTransitionsBuilder>{
-@@ -58,10 +62,121 @@ class ApplicationState extends ConsumerState<Application>
+@@ -58,10 +62,136 @@ class ApplicationState extends ConsumerState<Application>
        }
        _autoUpdateProfilesTask();
        _initLink();
@@ -309,6 +309,8 @@ index 81bdff6..7d1dbed 100644
 +    }
 +    _switchingNode = true;
 +    try {
++      final proxiesAction = ref.read(proxiesActionProvider.notifier);
++      await proxiesAction.updateGroups();
 +      final groups = ref.read(groupsProvider);
 +      final selectedMap = ref.read(selectedMapProvider);
 +      final mode = ref.read(patchClashConfigProvider).mode;
@@ -322,15 +324,28 @@ index 81bdff6..7d1dbed 100644
 +        return;
 +      }
 +      final profilesAction = ref.read(profilesActionProvider.notifier);
-+      final proxiesAction = ref.read(proxiesActionProvider.notifier);
 +      for (final step in plan.steps) {
-+        profilesAction.updateCurrentSelectedMap(step.groupName, step.proxyName);
 +        await proxiesAction.changeProxy(
 +          groupName: step.groupName,
 +          proxyName: step.proxyName,
 +        );
 +      }
-+      proxiesAction.updateGroupsDebounce();
++      for (final step in plan.steps) {
++        profilesAction.updateCurrentSelectedMap(step.groupName, step.proxyName);
++      }
++      await proxiesAction.updateGroups();
++      final updatedGroups = ref.read(groupsProvider);
++      final updatedSelectedMap = ref.read(selectedMapProvider);
++      final selected = updatedGroups
++          .getGroup(plan.steps.last.groupName)
++          ?.getCurrentSelectedName(
++            updatedSelectedMap[plan.steps.last.groupName] ?? '',
++          );
++      if (selected != plan.steps.last.proxyName) {
++        throw StateError(
++          'core selected "$selected" instead of "${plan.steps.last.proxyName}"',
++        );
++      }
 +      globalState.showNotifier('已切换到 ${plan.proxyName}');
 +    } catch (error) {
 +      commonPrint.log(
@@ -2857,6 +2872,24 @@ index 7bab870..ba4208d 100644
        ref.read(davSettingProvider.notifier).update((_) => config.davProps);
        ref.read(patchClashConfigProvider.notifier).value =
            config.patchClashConfig;
+diff --git a/lib/providers/actions/proxies.dart b/lib/providers/actions/proxies.dart
+index fe40742..a784492 100644
+--- a/lib/providers/actions/proxies.dart
++++ b/lib/providers/actions/proxies.dart
+@@ -76,9 +76,12 @@ class ProxiesAction extends _$ProxiesAction {
+     required String groupName,
+     required String proxyName,
+   }) async {
+-    await coreController.changeProxy(
++    final message = await coreController.changeProxy(
+       ChangeProxyParams(groupName: groupName, proxyName: proxyName),
+     );
++    if (message.isNotEmpty) {
++      throw StateError(message);
++    }
+     if (ref.read(appSettingProvider).closeConnections) {
+       await coreController.closeConnections();
+     } else {
 diff --git a/lib/providers/actions/setup.dart b/lib/providers/actions/setup.dart
 index 9055a90..687e58c 100644
 --- a/lib/providers/actions/setup.dart
@@ -2885,7 +2918,7 @@ index 9055a90..687e58c 100644
      final res = makeRealProfileTask(
        MakeRealProfileState(
 diff --git a/lib/providers/state.dart b/lib/providers/state.dart
-index 3236c5a..cc294fb 100644
+index 3236c5a..4bb9f6c 100644
 --- a/lib/providers/state.dart
 +++ b/lib/providers/state.dart
 @@ -560,6 +560,22 @@ VM3<bool, int, ProxiesSortType> needUpdateGroups(Ref ref) {
@@ -2919,17 +2952,22 @@ index 3236c5a..cc294fb 100644
    final appSettingVM3 = ref.watch(
      appSettingProvider.select(
        (state) =>
-@@ -584,6 +601,9 @@ SharedState sharedState(Ref ref) {
+@@ -583,7 +600,13 @@ SharedState sharedState(Ref ref) {
+     ),
    );
    final vpnSetting = ref.watch(vpnSettingProvider);
-   final currentProfileName = currentProfileVM2.a;
-+  final notificationTitle = currentNodeName.isNotEmpty
-+      ? currentNodeName
-+      : currentProfileName;
+-  final currentProfileName = currentProfileVM2.a;
++  final currentProfileName = currentProfileVM2.a.trim();
++  final currentNodeLabel = currentNodeName.trim();
++  final notificationTitle = currentProfileName.isEmpty
++      ? currentNodeLabel
++      : currentNodeLabel.isEmpty
++      ? currentProfileName
++      : '$currentProfileName\n$currentNodeLabel';
    final selectedMap = currentProfileVM2.b;
    final onlyStatisticsProxy = appSettingVM3.a;
    final crashlytics = appSettingVM3.b;
-@@ -591,7 +611,7 @@ SharedState sharedState(Ref ref) {
+@@ -591,7 +614,7 @@ SharedState sharedState(Ref ref) {
    final stack = clashConfigVM2.a;
    final port = clashConfigVM2.b;
    return SharedState(
@@ -3503,10 +3541,10 @@ index a35ef6a..aec53da 100644
    }
 diff --git a/lib/views/profiles/nodes.dart b/lib/views/profiles/nodes.dart
 new file mode 100644
-index 0000000..a7c1f4a
+index 0000000..429b4f2
 --- /dev/null
 +++ b/lib/views/profiles/nodes.dart
-@@ -0,0 +1,1032 @@
+@@ -0,0 +1,1039 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -3515,6 +3553,7 @@ index 0000000..a7c1f4a
 +import 'package:fl_clash/enum/enum.dart';
 +import 'package:fl_clash/models/models.dart';
 +import 'package:fl_clash/pages/editor.dart';
++import 'package:fl_clash/providers/providers.dart';
 +import 'package:fl_clash/state.dart';
 +import 'package:fl_clash/widgets/widgets.dart';
 +import 'package:flutter/material.dart';
@@ -3669,6 +3708,11 @@ index 0000000..a7c1f4a
 +      if (value && error != null && error.isNotEmpty) {
 +        globalState.showNotifier(error);
 +        return;
++      }
++      if (value) {
++        globalState.container
++            .read(currentPageLabelProvider.notifier)
++            .value = PageLabel.proxies;
 +      }
 +      globalState.showNotifier(
 +        value ? '已启用托管模式，当前使用「$managedProfileLabel」独立配置' : '已关闭托管模式，已恢复原配置',
@@ -4329,6 +4373,7 @@ index 0000000..a7c1f4a
 +      case AppLifecycleState.resumed:
 +        _subscription = _controller.barcodes.listen(_handleBarcode);
 +        unawaited(_controller.start());
++        return;
 +      case AppLifecycleState.inactive:
 +        unawaited(_subscription?.cancel());
 +        _subscription = null;
@@ -4540,7 +4585,7 @@ index 0000000..a7c1f4a
 +  }
 +}
 diff --git a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
-index fc2be8f..117edfc 100644
+index fc2be8f..e13a3a0 100644
 --- a/lib/views/profiles/profiles.dart
 +++ b/lib/views/profiles/profiles.dart
 @@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -4707,7 +4752,7 @@ index fc2be8f..117edfc 100644
      return CommonFloatingActionButton(
        onPressed: _handleShowAddExtendPage,
        icon: const Icon(Icons.add),
-@@ -120,6 +211,56 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -120,6 +211,62 @@ class _ProfilesViewState extends State<ProfilesView> {
      );
    }
  
@@ -4750,6 +4795,12 @@ index fc2be8f..117edfc 100644
 +                        ref
 +                            .read(currentProfileIdProvider.notifier)
 +                            .value = profileId;
++                        final selectedProfile = state.profiles[i];
++                        if (selectedProfile.realLabel == managedProfileLabel) {
++                          ref
++                              .read(currentPageLabelProvider.notifier)
++                              .value = PageLabel.proxies;
++                        }
 +                      },
 +                    ),
 +                  ),
@@ -4764,7 +4815,7 @@ index fc2be8f..117edfc 100644
    @override
    Widget build(BuildContext context) {
      return Consumer(
-@@ -127,59 +268,19 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -127,59 +274,19 @@ class _ProfilesViewState extends State<ProfilesView> {
          final appLocalizations = context.appLocalizations;
          final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
          final state = ref.watch(profilesStateProvider);
@@ -4833,7 +4884,7 @@ index fc2be8f..117edfc 100644
          );
        },
      );
-@@ -308,11 +409,9 @@ class ProfileItem extends StatelessWidget {
+@@ -308,11 +415,9 @@ class ProfileItem extends StatelessWidget {
    }
  
    List<Widget> _buildUrlProfileInfo(BuildContext context) {
@@ -4846,7 +4897,7 @@ index fc2be8f..117edfc 100644
        LastUpdateTimeText(
          lastUpdateDate: profile.lastUpdateDate,
          style: context.textTheme.labelMedium?.toLighter,
-@@ -552,16 +651,46 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
+@@ -552,16 +657,46 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
      profiles = List.from(widget.profiles);
    }
  
@@ -4896,7 +4947,7 @@ index fc2be8f..117edfc 100644
          ),
          title: Text(profile.realLabel),
        ),
-@@ -583,14 +712,7 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
+@@ -583,14 +718,7 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
            proxyDecorator: (child, index, animation) {
              return commonProxyDecorator(_buildItem(index), index, animation);
            },
@@ -5088,7 +5139,7 @@ index 0000000..571c870
 +  }
 +}
 diff --git a/lib/widgets/subscription_info_view.dart b/lib/widgets/subscription_info_view.dart
-index bb4cf05..4586d15 100644
+index bb4cf05..afd76d4 100644
 --- a/lib/widgets/subscription_info_view.dart
 +++ b/lib/widgets/subscription_info_view.dart
 @@ -1,19 +1,95 @@
@@ -5146,7 +5197,7 @@ index bb4cf05..4586d15 100644
 +        }
 +      }
 +    }
-+    return hasExternalProviders ? '节点 ≥ $count' : '节点 $count';
++    return hasExternalProviders ? '≥ $count个节点' : '$count个节点';
 +  }
 +
 +  @override
@@ -5193,7 +5244,19 @@ index bb4cf05..4586d15 100644
      }
      final use = subscriptionInfo!.upload + subscriptionInfo!.download;
      final total = subscriptionInfo!.total;
-@@ -36,9 +112,27 @@ class SubscriptionInfoView extends StatelessWidget {
+@@ -27,6 +103,11 @@ class SubscriptionInfoView extends StatelessWidget {
+             subscriptionInfo!.expire * 1000,
+           ).show
+         : context.appLocalizations.infiniteTime;
++    final countLabel = nodeCountLabel;
++    final infoText = '$useShow / $totalShow · $expireShow';
++    final summaryText = countLabel == null
++        ? infoText
++        : '$infoText · $countLabel';
+     return Column(
+       crossAxisAlignment: CrossAxisAlignment.start,
+       children: [
+@@ -36,9 +117,20 @@ class SubscriptionInfoView extends StatelessWidget {
            backgroundColor: context.colorScheme.primary.opacity15,
          ),
          const SizedBox(height: 8),
@@ -5202,25 +5265,18 @@ index bb4cf05..4586d15 100644
 -          style: context.textTheme.labelMedium?.toLight,
 +        SizedBox(
 +          width: double.infinity,
-+          child: Wrap(
-+            alignment: WrapAlignment.spaceBetween,
-+            spacing: 12,
-+            runSpacing: 4,
-+            children: [
-+              Text(
-+                '$useShow / $totalShow · $expireShow',
-+                style: context.textTheme.labelMedium?.toLight,
-+              ),
-+              if (nodeCountLabel != null)
-+                Tooltip(
++          child: countLabel == null
++              ? Text(
++                  summaryText,
++                  style: context.textTheme.labelMedium?.toLight,
++                )
++              : Tooltip(
 +                  message: '统计订阅配置中的节点，不含代理组；≥ 表示另有外部节点源',
 +                  child: Text(
-+                    nodeCountLabel!,
++                    summaryText,
 +                    style: context.textTheme.labelMedium?.toLight,
 +                  ),
 +                ),
-+            ],
-+          ),
          ),
          const SizedBox(height: 4),
        ],

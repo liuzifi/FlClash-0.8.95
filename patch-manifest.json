@@ -34,6 +34,7 @@
     "lib/plugins/app.dart",
     "lib/providers/action.dart",
     "lib/providers/actions/backup.dart",
+    "lib/providers/actions/proxies.dart",
     "lib/providers/actions/setup.dart",
     "lib/providers/state.dart",
     "lib/state.dart",
@@ -82,6 +83,14 @@
         {
           "file": "lib/views/profiles/nodes.dart",
           "text": "class ManagedOptionsView"
+        },
+        {
+          "file": "lib/views/profiles/nodes.dart",
+          "text": "read(currentPageLabelProvider.notifier)"
+        },
+        {
+          "file": "lib/views/profiles/profiles.dart",
+          "text": "selectedProfile.realLabel == managedProfileLabel"
         },
         {
           "file": "lib/common/common.dart",
@@ -148,6 +157,14 @@
         {
           "file": "lib/widgets/subscription_info_view.dart",
           "text": "class ProfileSubscriptionInfoView"
+        },
+        {
+          "file": "lib/widgets/subscription_info_view.dart",
+          "text": "'$count个节点'"
+        },
+        {
+          "file": "lib/widgets/subscription_info_view.dart",
+          "text": "'$infoText · $countLabel'"
         }
       ]
     },
@@ -186,16 +203,54 @@
         {
           "file": "test/common/proxy_switch_test.dart",
           "text": "computeSwitchProxyPlan"
+        },
+        {
+          "file": "lib/application.dart",
+          "text": "await proxiesAction.updateGroups();"
+        },
+        {
+          "file": "lib/application.dart",
+          "text": "throw StateError("
+        },
+        {
+          "file": "lib/providers/actions/proxies.dart",
+          "text": "final message = await coreController.changeProxy("
         }
       ]
     },
     {
       "id": "notification",
-      "title": "通知栏标题与停止文案",
+      "title": "通知栏两行显示配置名与当前节点",
       "markers": [
         {
           "file": "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
           "text": "stopText"
+        },
+        {
+          "file": "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
+          "text": "title.split('\\n', limit = 2)"
+        },
+        {
+          "file": "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
+          "text": "setContentText(params.contentText)"
+        },
+        {
+          "file": "lib/providers/state.dart",
+          "text": "currentNodeLabel = currentNodeName.trim()"
+        },
+        {
+          "file": "lib/providers/state.dart",
+          "text": "'$currentProfileName\\n$currentNodeLabel'"
+        }
+      ]
+    },
+    {
+      "id": "scan-lifecycle",
+      "title": "扫码页生命周期恢复后继续扫码",
+      "markers": [
+        {
+          "file": "lib/views/profiles/nodes.dart",
+          "text": "case AppLifecycleState.resumed:"
         }
       ]
     },
