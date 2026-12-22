@@ -42,8 +42,227 @@ index e8cb6e9..ef8b724 100644
      }
  
      override fun onDestroy() {
+diff --git a/android/app/src/main/kotlin/com/follow/clash/NodeSwitcher.kt b/android/app/src/main/kotlin/com/follow/clash/NodeSwitcher.kt
+new file mode 100644
+index 0000000..5a8d16e
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/follow/clash/NodeSwitcher.kt
+@@ -0,0 +1,157 @@
++package com.follow.clash
++
++import android.content.Context
++import com.follow.clash.common.GlobalState
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlin.coroutines.resume
++import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withTimeout
++import org.json.JSONArray
++import org.json.JSONObject
++
++object NodeSwitcher {
++    private const val DEFAULT_GROUP = "默认代理"
++    private const val MANUAL_GROUP = "手动选择"
++    private const val SELECTOR = "Selector"
++    private val builtIn = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL")
++    private val running = AtomicBoolean(false)
++
++    suspend fun switchNext() {
++        if (!running.compareAndSet(false, true)) return
++        try {
++            if (ServiceController.getRunTimeMillis() == 0L) {
++                toast("请先启动代理，再切换节点")
++                return
++            }
++            switch()
++        } catch (error: Exception) {
++            GlobalState.log("switchNode error: $error")
++            toast("切换节点失败")
++        } finally {
++            running.set(false)
++        }
++    }
++
++    private suspend fun switch() {
++        val preferences = GlobalState.application
++            .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
++        val config = JSONObject(preferences.getString("flutter.config", null) ?: "{}")
++        val mode = config.optJSONObject("patchClashConfig")?.optString("mode") ?: "rule"
++        if (mode == "direct") {
++            toast("直连模式下无需切换节点")
++            return
++        }
++        val data = getProxies()
++        val proxies = data.getJSONObject("proxies")
++        val groupNames = data.getJSONArray("all").strings()
++
++        fun isSelector(name: String) = proxies.optJSONObject(name)?.optString("type") == SELECTOR
++        fun children(name: String) =
++            proxies.optJSONObject(name)?.optJSONArray("all")?.strings().orEmpty()
++        fun realNodes(name: String) =
++            children(name).filter { it !in groupNames && it !in builtIn }
++
++        val selectors = groupNames.filter {
++            it != "GLOBAL" && isSelector(it) && proxies.getJSONObject(it).optBoolean("hidden") != true
++        }
++        val referenced = groupNames.filter { it != "GLOBAL" }.flatMap(::children).toSet()
++        val group = when {
++            mode == "global" && isSelector("GLOBAL") -> "GLOBAL"
++            isSelector(DEFAULT_GROUP) -> DEFAULT_GROUP
++            else -> selectors.firstOrNull { it !in referenced } ?: selectors.firstOrNull()
++        }
++        if (group == null) {
++            toast("没有可切换的节点")
++            return
++        }
++
++        val manual = group == DEFAULT_GROUP &&
++            MANUAL_GROUP in children(group) &&
++            isSelector(MANUAL_GROUP) &&
++            realNodes(MANUAL_GROUP).isNotEmpty()
++        val target = if (manual) MANUAL_GROUP else group
++        val candidates = realNodes(target).ifEmpty { children(target).filter { it !in builtIn } }
++        val current = proxies.getJSONObject(target).optString("now")
++        if (candidates.isEmpty()) {
++            toast("没有可切换的节点")
++            return
++        }
++        val usingTarget = !manual || proxies.getJSONObject(group).optString("now") == MANUAL_GROUP
++        val next = candidates[(candidates.indexOf(current) + 1) % candidates.size]
++        if (next == current && usingTarget) {
++            toast("只有一个节点，无需切换")
++            return
++        }
++
++        val selected = linkedMapOf(target to next)
++        if (manual) selected[group] = MANUAL_GROUP
++        selected.forEach { (groupName, proxyName) -> changeProxy(groupName, proxyName) }
++
++        val closeConnections =
++            config.optJSONObject("appSettingProps")?.optBoolean("closeConnections", true) ?: true
++        invoke(if (closeConnections) "closeConnections" else "resetConnections")
++
++        persist(config, next, selected)
++        ServiceState.applyNodeSelection()
++        toast("已切换到 $next")
++    }
++
++    private fun persist(config: JSONObject, node: String, selected: Map<String, String>) {
++        val preferences = GlobalState.application
++            .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
++        val editor = preferences.edit()
++
++        val profileId = config.optLong("currentProfileId")
++        val previous = preferences.getString("flutter.nativeSelection", null)
++            ?.let { JSONObject(it) }
++            ?.takeIf { it.optLong("profileId") == profileId }
++        val pending = previous?.optJSONObject("selected") ?: JSONObject()
++        selected.forEach { (key, value) -> pending.put(key, value) }
++        editor.putString(
++            "flutter.nativeSelection",
++            JSONObject().put("profileId", profileId).put("selected", pending).toString(),
++        )
++
++        preferences.getString("flutter.sharedState", null)?.let { json ->
++            val state = JSONObject(json)
++            val profileName = state.optString("currentProfileName").substringBefore('\n')
++            state.put("currentProfileName", "$profileName\n$node")
++            state.optJSONObject("setupParams")?.let { params ->
++                val map = params.optJSONObject("selected-map") ?: JSONObject()
++                selected.forEach { (key, value) -> map.put(key, value) }
++                params.put("selected-map", map)
++            }
++            editor.putString("flutter.sharedState", state.toString())
++        }
++        editor.commit()
++    }
++
++    private suspend fun invoke(method: String, arguments: JSONObject? = null): JSONObject {
++        val call = JSONObject().put("id", "nodeSwitcher-$method").put("method", method)
++        if (arguments != null) call.put("arguments", arguments)
++        val response = withTimeout(5_000) {
++            suspendCancellableCoroutine<String> { continuation ->
++                ServiceController.invokeMethod(call.toString()) { result ->
++                    if (continuation.isActive) continuation.resume(result)
++                }.getOrThrow()
++            }
++        }
++        val json = JSONObject(response)
++        check(json.isNull("error")) { "$method: ${json.opt("error")}" }
++        return json
++    }
++
++    private suspend fun getProxies() = invoke("getProxies").getJSONObject("result")
++
++    private suspend fun changeProxy(groupName: String, proxyName: String) {
++        val message = invoke(
++            "changeProxy",
++            JSONObject().put("group-name", groupName).put("proxy-name", proxyName),
++        ).optString("result")
++        check(message.isEmpty()) { message }
++    }
++
++    private fun JSONArray.strings() = List(length()) { getString(it) }
++
++    private fun toast(message: String) = GlobalState.application.showToast(message)
++}
+diff --git a/android/app/src/main/kotlin/com/follow/clash/QuickActionActivity.kt b/android/app/src/main/kotlin/com/follow/clash/QuickActionActivity.kt
+index f2d613e..7ebf883 100644
+--- a/android/app/src/main/kotlin/com/follow/clash/QuickActionActivity.kt
++++ b/android/app/src/main/kotlin/com/follow/clash/QuickActionActivity.kt
+@@ -6,12 +6,17 @@ import androidx.core.content.pm.ShortcutManagerCompat
+ import com.follow.clash.common.GlobalState
+ import com.follow.clash.common.QuickAction
+ import com.follow.clash.common.action
++import com.follow.clash.plugins.AppPlugin
+ import kotlinx.coroutines.launch
+ 
+ class QuickActionActivity : Activity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+         when (intent.action) {
++            AppPlugin.ACTION_SWITCH_NODE -> {
++                ShortcutManagerCompat.reportShortcutUsed(this, AppPlugin.SHORTCUT_ID_SWITCH_NODE)
++                GlobalState.launch { NodeSwitcher.switchNext() }
++            }
+             QuickAction.START.action -> GlobalState.launch { ServiceState.handleStartAction() }
+             QuickAction.STOP.action -> GlobalState.launch { ServiceState.handleStopAction() }
+             QuickAction.TOGGLE.action -> {
+diff --git a/android/app/src/main/kotlin/com/follow/clash/ServiceState.kt b/android/app/src/main/kotlin/com/follow/clash/ServiceState.kt
+index b198faa..a59679c 100644
+--- a/android/app/src/main/kotlin/com/follow/clash/ServiceState.kt
++++ b/android/app/src/main/kotlin/com/follow/clash/ServiceState.kt
+@@ -13,12 +13,14 @@ import io.flutter.embedding.engine.FlutterEngine
+ import java.util.concurrent.atomic.AtomicReference
+ import kotlinx.coroutines.CompletableDeferred
+ import kotlinx.coroutines.Deferred
++import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.suspendCancellableCoroutine
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
++import kotlinx.coroutines.withContext
+ import kotlin.coroutines.resume
+ 
+ enum class RunState {
+@@ -177,6 +179,14 @@ object ServiceState {
+         applySharedState()
+     }
+ 
++    suspend fun applyNodeSelection() {
++        sharedState = GlobalState.application.sharedState
++        applySharedState()
++        withContext(Dispatchers.Main) {
++            appPlugin?.dispatchShortcut(AppPlugin.SHORTCUT_SYNC_SELECTION)
++        }
++    }
++
+     private suspend fun loadPreferencesAndStart() {
+         sharedState = GlobalState.application.sharedState
+         if (sharedState.setupParams == null || sharedState.vpnOptions == null) {
 diff --git a/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt b/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt
-index 6e075b4..b959b87 100644
+index 6e075b4..2a231c5 100644
 --- a/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt
 +++ b/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt
 @@ -18,6 +18,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
@@ -154,7 +373,7 @@ index 6e075b4..b959b87 100644
 +            buildShortcut(
 +                SHORTCUT_ID_SWITCH_NODE,
 +                switchLabel,
-+                mainActivityIntent(ACTION_SWITCH_NODE),
++                QuickAction.TOGGLE.quickIntent.setAction(ACTION_SWITCH_NODE),
 +            ),
 +            buildShortcut(SHORTCUT_ID_SCAN_QR, scanLabel, mainActivityIntent(ACTION_SCAN_QR)),
          )
@@ -179,7 +398,7 @@ index 6e075b4..b959b87 100644
          invokeVpnPrepareCallback(false)
          invokeRequestNotificationCallback(false)
      }
-@@ -374,8 +421,15 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware
+@@ -374,8 +421,16 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware
          return true
      }
  
@@ -194,6 +413,7 @@ index 6e075b4..b959b87 100644
 +        const val SHORTCUT_ID_SCAN_QR = "scanQr"
 +        const val SHORTCUT_SWITCH_NODE = "switchNode"
 +        const val SHORTCUT_SCAN_QR = "scanQr"
++        const val SHORTCUT_SYNC_SELECTION = "syncSelection"
 +        private const val VPN_PERMISSION_REQUEST_CODE = 1001
 +        private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
      }
@@ -389,11 +609,14 @@ index 6bd8d0c..6d6ff77 100644
 +  "minutes": "分钟"
  }
 diff --git a/lib/application.dart b/lib/application.dart
-index 81bdff6..301edc1 100644
+index 81bdff6..35b20ef 100644
 --- a/lib/application.dart
 +++ b/lib/application.dart
-@@ -3,12 +3,15 @@ import 'dart:io';
+@@ -1,14 +1,18 @@
+ import 'dart:async';
+ import 'dart:io';
  
++import 'package:fl_clash/common/native_selection.dart';
  import 'package:connectivity_plus/connectivity_plus.dart';
  import 'package:fl_clash/common/common.dart';
 +import 'package:fl_clash/enum/enum.dart';
@@ -408,7 +631,7 @@ index 81bdff6..301edc1 100644
  import 'package:flutter/material.dart';
  import 'package:flutter/services.dart';
  import 'package:flutter_localizations/flutter_localizations.dart';
-@@ -28,6 +31,8 @@ class ApplicationState extends ConsumerState<Application>
+@@ -28,6 +32,8 @@ class ApplicationState extends ConsumerState<Application>
    Timer? _autoUpdateProfilesTaskTimer;
    bool _preHasVpn = false;
    bool _isPaused = false;
@@ -417,7 +640,7 @@ index 81bdff6..301edc1 100644
  
    final _pageTransitionsTheme = const PageTransitionsTheme(
      builders: <TargetPlatform, PageTransitionsBuilder>{
-@@ -58,10 +63,151 @@ class ApplicationState extends ConsumerState<Application>
+@@ -58,10 +64,149 @@ class ApplicationState extends ConsumerState<Application>
        }
        _autoUpdateProfilesTask();
        _initLink();
@@ -455,6 +678,10 @@ index 81bdff6..301edc1 100644
 +
 +  Future<void> _handleShortcut(String shortcut) async {
 +    switch (shortcut) {
++      case AppShortcut.syncSelection:
++        if (await consumeNativeSelection()) {
++          await ref.read(proxiesActionProvider.notifier).updateGroups();
++        }
 +      case AppShortcut.switchNode:
 +        await _switchNode();
 +      case AppShortcut.scanQr:
@@ -524,10 +751,7 @@ index 81bdff6..301edc1 100644
 +      }
 +      globalState.showNotifier('已切换到 ${plan.proxyName}');
 +    } catch (error) {
-+      commonPrint.log(
-+        'switchNode error: $error',
-+        logLevel: LogLevel.warning,
-+      );
++      commonPrint.log('switchNode error: $error', logLevel: LogLevel.warning);
 +      globalState.showNotifier('切换节点失败');
 +    } finally {
 +      _switchingNode = false;
@@ -557,10 +781,7 @@ index 81bdff6..301edc1 100644
 +      }
 +      await addNodesFromText(content);
 +    } catch (error) {
-+      commonPrint.log(
-+        'scanQr error: $error',
-+        logLevel: LogLevel.warning,
-+      );
++      commonPrint.log('scanQr error: $error', logLevel: LogLevel.warning);
 +      globalState.showNotifier('扫描二维码失败');
 +    } finally {
 +      _scanningQr = false;
@@ -1326,10 +1547,10 @@ index 0000000..eb8fcfb
 +}
 diff --git a/lib/common/managed_config.dart b/lib/common/managed_config.dart
 new file mode 100644
-index 0000000..9d06308
+index 0000000..c801473
 --- /dev/null
 +++ b/lib/common/managed_config.dart
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,391 @@
 +import 'package:fl_clash/models/models.dart';
 +
 +/// 托管模式生成的配置文件名（同时作为配置标签）。
@@ -1356,6 +1577,7 @@ index 0000000..9d06308
 +  'PASS',
 +  'COMPATIBLE',
 +  'GLOBAL',
++  '托管节点',
 +};
 +
 +/// 地区分组定义，关键词匹配节点名与服务地址。
@@ -1411,7 +1633,7 @@ index 0000000..9d06308
 +  ManagedRuleSet(
 +    key: 'ai',
 +    label: 'AI 服务',
-+    tags: ['openai', 'anthropic', 'gemini', 'claude'],
++    tags: ['openai', 'anthropic', 'google-gemini'],
 +  ),
 +  ManagedRuleSet(key: 'youtube', label: 'YouTube', tags: ['youtube']),
 +  ManagedRuleSet(key: 'google', label: 'Google', tags: ['google']),
@@ -1505,8 +1727,7 @@ index 0000000..9d06308
 +}) {
 +  final enabledNodes = nodes.where((node) => node.enabled).toList();
 +  _validateLandingFronts(enabledNodes);
-+  final regularNodes =
-+      enabledNodes.where((node) => !node.isLanding).toList();
++  final regularNodes = enabledNodes.where((node) => !node.isLanding).toList();
 +  final regularNames = regularNodes.map((node) => node.name).toList();
 +  final allNames = enabledNodes.map((node) => node.name).toList();
 +  final proxies = enabledNodes.map((node) => node.toProxyMap()).toList();
@@ -1523,19 +1744,23 @@ index 0000000..9d06308
 +      if (names.isEmpty) {
 +        continue;
 +      }
++      final groupName = enabledNodes.any((node) => node.name == region.label)
++          ? '${region.label}分组'
++          : region.label;
 +      groups.add(<String, dynamic>{
-+        'name': region.label,
++        'name': groupName,
 +        'type': 'url-test',
 +        'proxies': names,
 +        'url': managedTestUrl,
 +        'interval': managedTestInterval,
 +        'tolerance': managedTestTolerance,
 +      });
-+      regionGroupNames.add(region.label);
++      regionGroupNames.add(groupName);
 +    }
 +  }
 +
-+  if (options.autoGroup) {
++  final hasAutoGroup = options.autoGroup && regularNames.isNotEmpty;
++  if (hasAutoGroup) {
 +    groups.add(<String, dynamic>{
 +      'name': managedAutoGroupName,
 +      'type': 'url-test',
@@ -1563,9 +1788,11 @@ index 0000000..9d06308
 +  }
 +
 +  final defaultProxies = <String>[
-+    if (options.autoGroup) managedAutoGroupName,
++    if (hasAutoGroup) managedAutoGroupName,
 +    if (options.manualGroup) managedManualGroupName,
 +    ...regionGroupNames,
++    for (final node in enabledNodes)
++      if (node.isLanding) node.name,
 +    if (options.directGroup) managedDirectGroupName,
 +    'DIRECT',
 +  ];
@@ -1699,6 +1926,9 @@ index 0000000..9d06308
 +    if (type == 'url-test' || type == 'fallback' || type == 'load-balance') {
 +      final merged = <String>[...list];
 +      for (final nodeName in injectedNames) {
++        if (enabledNodes.any((n) => n.name == nodeName && n.isLanding)) {
++          continue;
++        }
 +        if (!merged.contains(nodeName)) {
 +          merged.add(nodeName);
 +        }
@@ -1712,16 +1942,127 @@ index 0000000..9d06308
 +
 +  return result;
 +}
+diff --git a/lib/common/native_selection.dart b/lib/common/native_selection.dart
+new file mode 100644
+index 0000000..4e7179a
+--- /dev/null
++++ b/lib/common/native_selection.dart
+@@ -0,0 +1,42 @@
++import 'dart:convert';
++
++import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/enum/enum.dart';
++import 'package:fl_clash/providers/providers.dart';
++import 'package:fl_clash/state.dart';
++
++Future<bool> consumeNativeSelection() async {
++  try {
++    final prefs = await preferences.sharedPreferencesCompleter.future;
++    await prefs?.reload();
++    final raw = prefs?.getString('nativeSelection');
++    if (raw == null) {
++      return false;
++    }
++    await prefs?.remove('nativeSelection');
++    final data = json.decode(raw) as Map<String, dynamic>;
++    final container = globalState.container;
++    for (final profile in container.read(profilesProvider)) {
++      if (profile.id != data['profileId']) {
++        continue;
++      }
++      container
++          .read(profilesProvider.notifier)
++          .put(
++            profile.copyWith(
++              selectedMap: {
++                ...profile.selectedMap,
++                ...Map<String, String>.from(data['selected'] as Map),
++              },
++            ),
++          );
++      return true;
++    }
++  } catch (error) {
++    commonPrint.log(
++      'consume native selection failed: $error',
++      logLevel: LogLevel.warning,
++    );
++  }
++  return false;
++}
+diff --git a/lib/common/node_check.dart b/lib/common/node_check.dart
+new file mode 100644
+index 0000000..1a6e3ad
+--- /dev/null
++++ b/lib/common/node_check.dart
+@@ -0,0 +1,55 @@
++import 'package:fl_clash/models/node.dart';
++
++const _required = <String, List<String>>{
++  'ss': ['cipher', 'password'],
++  'ssr': ['cipher', 'password'],
++  'vmess': ['uuid'],
++  'vless': ['uuid'],
++  'trojan': ['password'],
++  'hysteria2': ['password'],
++  'anytls': ['password'],
++};
++
++const _fieldNames = <String, String>{
++  'cipher': '加密方式',
++  'password': '密码',
++  'uuid': 'UUID',
++};
++
++String? checkNodeFields(String name, Map<String, dynamic> proxy) {
++  String text(String key) => proxy[key]?.toString().trim() ?? '';
++  final label = '节点「$name」';
++  final type = text('type');
++  if (type.isEmpty) {
++    return '$label：缺少协议类型';
++  }
++  if (type == 'direct' || type == 'wireguard') {
++    return null;
++  }
++  final server = text('server');
++  if (server.isEmpty || server.contains(RegExp(r'[\s/]'))) {
++    return '$label：服务器地址为空或包含空格、斜杠';
++  }
++  final port = int.tryParse(text('port'));
++  final hasPortRange = text('ports').isNotEmpty;
++  if (!hasPortRange && (port == null || port < 1 || port > 65535)) {
++    return '$label：端口应为 1-65535';
++  }
++  for (final key in _required[type] ?? const <String>[]) {
++    if (text(key).isEmpty) {
++      return '$label：缺少${_fieldNames[key]}';
++    }
++  }
++  final reality = proxy['reality-opts'];
++  if (reality is Map && (reality['public-key']?.toString() ?? '').isEmpty) {
++    return '$label：REALITY 缺少 public-key';
++  }
++  return null;
++}
++
++String? checkNodes(List<ProxyNode> nodes) {
++  final errors = [
++    for (final node in nodes) ?checkNodeFields(node.name, node.proxy),
++  ];
++  return errors.isEmpty ? null : errors.take(3).join('\n');
++}
 diff --git a/lib/common/node_manager.dart b/lib/common/node_manager.dart
 new file mode 100644
-index 0000000..539d0c1
+index 0000000..31b2e07
 --- /dev/null
 +++ b/lib/common/node_manager.dart
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,624 @@
 +import 'dart:convert';
 +import 'dart:io';
 +import 'dart:typed_data';
 +
++import 'package:fl_clash/common/node_check.dart';
++import 'package:fl_clash/core/core.dart';
 +import 'package:fl_clash/common/common.dart';
 +import 'package:flutter/foundation.dart';
 +import 'package:fl_clash/common/managed_config.dart';
@@ -1776,7 +2117,8 @@ index 0000000..539d0c1
 +
 +  int get enabledCount => _nodes.where((node) => node.enabled).length;
 +
-+  Future<String> get _filePath async => join(await appPath.homeDirPath, fileName);
++  Future<String> get _filePath async =>
++      join(await appPath.homeDirPath, fileName);
 +
 +  Future<void> init() async {
 +    if (_initialized) {
@@ -1815,10 +2157,7 @@ index 0000000..539d0c1
 +        }
 +      }
 +    } catch (error) {
-+      commonPrint.log(
-+        'load nodes failed: $error',
-+        logLevel: LogLevel.warning,
-+      );
++      commonPrint.log('load nodes failed: $error', logLevel: LogLevel.warning);
 +    }
 +    _initialized = true;
 +    _notify();
@@ -1837,10 +2176,7 @@ index 0000000..539d0c1
 +      });
 +      await file.safeWriteAsString(content);
 +    } catch (error) {
-+      commonPrint.log(
-+        'save nodes failed: $error',
-+        logLevel: LogLevel.warning,
-+      );
++      commonPrint.log('save nodes failed: $error', logLevel: LogLevel.warning);
 +    }
 +  }
 +
@@ -1922,8 +2258,8 @@ index 0000000..539d0c1
 +      }
 +      throw '未识别到有效节点';
 +    }
-+    final resolvedFront =
-+        role == NodeRole.landing ? _validateFront(front) : '';
++    await _ensureValid(result.nodes);
++    final resolvedFront = role == NodeRole.landing ? _validateFront(front) : '';
 +    final incoming = result.nodes.map((node) {
 +      if (node.isLanding || role != NodeRole.landing) {
 +        return node;
@@ -1937,6 +2273,130 @@ index 0000000..539d0c1
 +    return incoming.length;
 +  }
 +
++  Future<String?> checkProxy(String name, Map<String, dynamic> proxy) async {
++    final error = checkNodeFields(name, proxy);
++    if (error != null) {
++      return error;
++    }
++    final entry = <String, dynamic>{...proxy, 'name': name}
++      ..remove('dialer-proxy');
++    final message = await coreController.validateConfigWithData(
++      yaml.encode(<String, dynamic>{
++        'proxies': [entry],
++      }),
++    );
++    return message.isEmpty ? null : '节点「$name」：$message';
++  }
++
++  Future<void> _ensureValid(List<ProxyNode> nodes) async {
++    final fieldError = checkNodes(nodes);
++    if (fieldError != null) {
++      throw fieldError;
++    }
++    final message = await coreController.validateConfigWithData(
++      yaml.encode(<String, dynamic>{
++        'proxies': [
++          for (final node in nodes)
++            <String, dynamic>{...node.proxy, 'name': node.name}
++              ..remove('dialer-proxy'),
++        ],
++      }),
++    );
++    if (message.isEmpty) {
++      return;
++    }
++    for (final node in nodes) {
++      final error = await checkProxy(node.name, node.proxy);
++      if (error != null) {
++        throw error;
++      }
++    }
++    throw message;
++  }
++
++  Future<void> reorder(int oldIndex, int newIndex) async {
++    final next = [..._nodes];
++    final node = next.removeAt(oldIndex);
++    next.insert(newIndex > oldIndex ? newIndex - 1 : newIndex, node);
++    await _replaceNodes(next);
++  }
++
++  Future<void> sortByDelay(Map<String, int> delays) async {
++    int rank(ProxyNode node) {
++      final value = delays[node.name] ?? -1;
++      return value > 0 ? value : 1 << 30;
++    }
++
++    await _replaceNodes([..._nodes]..sort((a, b) => rank(a) - rank(b)));
++  }
++
++  Future<void> removeNodes(Set<String> ids) async {
++    final names = {
++      for (final node in _nodes)
++        if (ids.contains(node.id)) node.name,
++    };
++    _nodes = _nodes.where((node) => !ids.contains(node.id)).toList();
++    for (final name in names) {
++      _clearFrontReferences(name);
++    }
++    await _replaceNodes(_nodes);
++  }
++
++  Future<void> _replaceNodes(List<ProxyNode> nodes) async {
++    _nodes = nodes;
++    await _save();
++    _notify();
++    await _syncIfManaged();
++  }
++
++  Future<void> restoreFrom(String path, {required bool isOverride}) async {
++    final file = File(path);
++    if (!await file.exists()) {
++      return;
++    }
++    await init();
++    if (isOverride) {
++      await file.copy(await _filePath);
++      _initialized = false;
++      await init();
++      return;
++    }
++    final data = jsonDecode(await file.readAsString()) as Map;
++    final names = _nodes.map((node) => node.name).toSet();
++    await _replaceNodes([
++      ..._nodes,
++      for (final item in (data['nodes'] as List? ?? const []).whereType<Map>())
++        if (!names.contains(item['name']))
++          ProxyNode.fromJson(Map<String, dynamic>.from(item)),
++    ]);
++  }
++
++  Future<void> addNode({
++    required String name,
++    required Map<String, dynamic> proxy,
++    String front = '',
++  }) async {
++    final resolvedFront = _validateFront(front);
++    final usedNames = _nodes.map((node) => node.name).toSet()
++      ..addAll(managedReservedNames);
++    final error = await checkProxy(name.trim(), proxy);
++    if (error != null) {
++      throw error;
++    }
++    _nodes = <ProxyNode>[
++      ..._nodes,
++      ProxyNode.create(
++        name: makeUniqueNodeName(name.trim(), usedNames),
++        proxy: proxy,
++        role: resolvedFront.isEmpty ? NodeRole.regular : NodeRole.landing,
++        front: resolvedFront,
++      ),
++    ];
++    await _save();
++    _notify();
++    await _syncIfManaged();
++  }
++
 +  Future<void> updateNode(
 +    String id, {
 +    String? name,
@@ -1945,17 +2405,32 @@ index 0000000..539d0c1
 +    NodeRole? role,
 +    String? front,
 +  }) async {
++    if (proxy != null) {
++      final current = _nodes.where((node) => node.id == id).firstOrNull;
++      final error = await checkProxy(name ?? current?.name ?? '', proxy);
++      if (error != null) {
++        throw error;
++      }
++    }
 +    final index = _nodes.indexWhere((node) => node.id == id);
 +    if (index < 0) {
 +      return;
 +    }
 +    var node = _nodes[index];
++    final becomesLanding = role == NodeRole.landing && !node.isLanding;
++    if (becomesLanding) {
++      for (final item in _nodes) {
++        if (item.id != id && item.front == node.name) {
++          throw StateError('「${node.name}」正被「${item.name}」用作前置代理，不能再设置前置');
++        }
++      }
++    }
++    final snapshot = _nodes;
 +    final nextName = name?.trim();
 +    if (nextName != null && nextName.isNotEmpty && nextName != node.name) {
-+      final usedNames = _nodes
-+          .where((item) => item.id != id)
-+          .map((item) => item.name)
-+          .toSet();
++      final usedNames =
++          _nodes.where((item) => item.id != id).map((item) => item.name).toSet()
++            ..addAll(managedReservedNames);
 +      final uniqueName = makeUniqueNodeName(nextName, usedNames);
 +      _renameFrontReferences(node.name, uniqueName, excludeId: id);
 +      node = node.copyWith(name: uniqueName);
@@ -1971,9 +2446,15 @@ index 0000000..539d0c1
 +    }
 +    final nextRole = role ?? node.role;
 +    if (role != null || front != null) {
-+      final resolvedFront = nextRole == NodeRole.landing
-+          ? _validateFront(front ?? node.front, excludeId: id)
-+          : '';
++      final String resolvedFront;
++      try {
++        resolvedFront = nextRole == NodeRole.landing
++            ? _validateFront(front ?? node.front, excludeId: id)
++            : '';
++      } catch (_) {
++        _nodes = snapshot;
++        rethrow;
++      }
 +      node = node.copyWith(role: nextRole, front: resolvedFront);
 +    }
 +    final nextNodes = <ProxyNode>[..._nodes];
@@ -2026,9 +2507,7 @@ index 0000000..539d0c1
 +    }
 +    final container = globalState.container;
 +    final currentId = container.read(currentProfileIdProvider);
-+    final managedId = _findManagedProfile(
-+      container.read(profilesProvider),
-+    )?.id;
++    final managedId = _findManagedProfile(container.read(profilesProvider))?.id;
 +    if (currentId != null && currentId != managedId) {
 +      _profileIdBeforeManaged = currentId;
 +    }
@@ -3399,6 +3878,42 @@ index b68c404..dddf50e 100644
    Future<void> clearPreferences() async {
      final sharedPreferencesIns = await sharedPreferencesCompleter.future;
      await sharedPreferencesIns?.clear();
+diff --git a/lib/common/task.dart b/lib/common/task.dart
+index ea29017..175098a 100644
+--- a/lib/common/task.dart
++++ b/lib/common/task.dart
+@@ -2,6 +2,7 @@ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+ 
++import 'package:fl_clash/common/node_manager.dart';
+ import 'package:archive/archive_io.dart';
+ import 'package:drift/drift.dart';
+ import 'package:drift_flutter/drift_flutter.dart';
+@@ -524,6 +525,10 @@ Future<String> _backupTask<T>(
+       },
+     );
+   }
++  final nodesFile = File(join(await appPath.homeDirPath, NodeManager.fileName));
++  if (await nodesFile.exists()) {
++    await encoder.addFile(nodesFile, NodeManager.fileName);
++  }
+   encoder.close();
+   await tempConfigFile.safeDelete();
+   await tempDBFile.safeDelete();
+@@ -558,9 +563,9 @@ Future<MigrationData> _restoreTask(RootIsolateToken token) async {
+   if (!await restoreConfigFile.exists()) {
+     throw currentAppLocalizations.invalidBackupFile;
+   }
+-  final restoreConfigMap =
+-      json.decode(await restoreConfigFile.readAsString())
+-          as Map<String, Object?>?;
++  final restoreConfigMap = json.decode(
++    await restoreConfigFile.readAsString(),
++  ) as Map<String, Object?>?;
+   final version = restoreConfigMap?['version'] ?? 0;
+   MigrationData migrationData = MigrationData(configMap: restoreConfigMap);
+   if (version == 0 && restoreConfigMap != null) {
 diff --git a/lib/common/yaml_folding.dart b/lib/common/yaml_folding.dart
 new file mode 100644
 index 0000000..e4f3ea2
@@ -3687,6 +4202,22 @@ index 0000000..3a60fb5
 +  );
 +  return index <= 0 ? items : items.sublist(index);
 +}
+diff --git a/lib/core/controller.dart b/lib/core/controller.dart
+index 9e075e1..21a2f41 100644
+--- a/lib/core/controller.dart
++++ b/lib/core/controller.dart
+@@ -185,6 +185,11 @@ class CoreController {
+     return _interface.stopListener();
+   }
+ 
++  Future<Set<String>> validateLoadedProxies() async {
++    final data = await _interface.getProxies();
++    return data.proxies.keys.toSet();
++  }
++
+   Future<Delay> getDelay(String url, String proxyName) async {
+     return _interface.asyncTestDelay(url, proxyName);
+   }
 diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
 index 28a2c57..2ae5623 100644
 --- a/lib/enum/enum.dart
@@ -5366,15 +5897,16 @@ index 9706938..99ba1b3 100644
 +  }
  }
 diff --git a/lib/plugins/app.dart b/lib/plugins/app.dart
-index 1911361..2320e6f 100644
+index 1911361..07ae080 100644
 --- a/lib/plugins/app.dart
 +++ b/lib/plugins/app.dart
-@@ -6,10 +6,18 @@ import 'package:fl_clash/models/models.dart';
+@@ -6,10 +6,19 @@ import 'package:fl_clash/models/models.dart';
  import 'package:flutter/material.dart';
  import 'package:flutter/services.dart';
  
 +class AppShortcut {
 +  static const switchNode = 'switchNode';
++  static const syncSelection = 'syncSelection';
 +  static const scanQr = 'scanQr';
 +}
 +
@@ -5388,7 +5920,7 @@ index 1911361..2320e6f 100644
  
    App._internal() {
      methodChannel = const MethodChannel('$packageName/app');
-@@ -19,6 +27,17 @@ class App {
+@@ -19,6 +28,17 @@ class App {
            if (onExit != null) {
              await onExit!();
            }
@@ -5406,7 +5938,7 @@ index 1911361..2320e6f 100644
          default:
            throw MissingPluginException();
        }
-@@ -30,6 +49,10 @@ class App {
+@@ -30,6 +50,10 @@ class App {
      return _instance!;
    }
  
@@ -5417,7 +5949,7 @@ index 1911361..2320e6f 100644
    Future<bool?> moveTaskToBack() async {
      return methodChannel.invokeMethod<bool>('moveTaskToBack');
    }
-@@ -86,10 +109,27 @@ class App {
+@@ -86,10 +110,27 @@ class App {
    }
  
    Future<bool?> initShortcuts() async {
@@ -5450,7 +5982,7 @@ index 1911361..2320e6f 100644
  
    Future<bool?> updateExcludeFromRecents(bool value) async {
 diff --git a/lib/providers/action.dart b/lib/providers/action.dart
-index 4a1dbf3..5a66775 100644
+index 4a1dbf3..88f93de 100644
 --- a/lib/providers/action.dart
 +++ b/lib/providers/action.dart
 @@ -4,6 +4,7 @@ import 'dart:io';
@@ -5461,8 +5993,17 @@ index 4a1dbf3..5a66775 100644
  import 'package:fl_clash/core/core.dart';
  import 'package:fl_clash/database/database.dart';
  import 'package:fl_clash/enum/enum.dart';
+@@ -16,7 +17,7 @@ import 'package:fl_clash/state.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+-import 'package:path/path.dart' show basename;
++import 'package:path/path.dart' show basename, join;
+ import 'package:riverpod_annotation/riverpod_annotation.dart';
+ import 'package:url_launcher/url_launcher.dart';
+ 
 diff --git a/lib/providers/actions/backup.dart b/lib/providers/actions/backup.dart
-index 7bab870..9ebc899 100644
+index 7bab870..456a81d 100644
 --- a/lib/providers/actions/backup.dart
 +++ b/lib/providers/actions/backup.dart
 @@ -13,17 +13,50 @@ class BackupAction extends _$BackupAction {
@@ -5518,7 +6059,14 @@ index 7bab870..9ebc899 100644
      try {
        final migrationData = await restoreTask();
        if (!await restoreDir.exists()) {
-@@ -40,6 +73,16 @@ class BackupAction extends _$BackupAction {
+@@ -37,9 +70,23 @@ class BackupAction extends _$BackupAction {
+         migrationData.proxyGroups,
+         isOverride: isOverride,
+       );
++      await nodeManager.restoreFrom(
++        join(restoreDirPath, NodeManager.fileName),
++        isOverride: isOverride,
++      );
        final configMap = migrationData.configMap;
        if (option == RestoreOption.onlyProfiles || configMap == null) return;
        final config = Config.fromJson(configMap);
@@ -5769,10 +6317,18 @@ index 3236c5a..3ac88d5 100644
      stopText: currentAppLocalizations.stop,
      crashlytics: crashlytics,
 diff --git a/lib/state.dart b/lib/state.dart
-index 86615b3..1e21dd8 100644
+index 86615b3..11c0d18 100644
 --- a/lib/state.dart
 +++ b/lib/state.dart
-@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
+@@ -1,6 +1,7 @@
+ import 'dart:async';
+ import 'dart:io';
+ 
++import 'package:fl_clash/common/native_selection.dart';
+ import 'package:animations/animations.dart';
+ import 'package:dynamic_color/dynamic_color.dart';
+ import 'package:fl_clash/common/theme.dart';
+@@ -17,6 +18,7 @@ import 'package:url_launcher/url_launcher.dart';
  
  import 'common/common.dart';
  import 'common/migration.dart';
@@ -5780,11 +6336,14 @@ index 86615b3..1e21dd8 100644
  import 'database/database.dart';
  import 'enum/enum.dart';
  import 'l10n/l10n.dart';
-@@ -325,11 +326,22 @@ class GlobalState {
+@@ -325,11 +327,25 @@ class GlobalState {
      await _handlerDisclaimer();
      await _showCrashRecoveryTip();
      await _showCrashlyticsTip();
 +    await nodeManager.init();
++    if (system.isAndroid) {
++      await consumeNativeSelection();
++    }
      await container.read(coreActionProvider.notifier).startCore();
      if (!_didCrashOnPreviousExecution) {
        await container.read(setupActionProvider.notifier).initStatus();
@@ -5803,7 +6362,7 @@ index 86615b3..1e21dd8 100644
      permissions.check();
    }
  
-@@ -356,23 +368,28 @@ class GlobalState {
+@@ -356,23 +372,28 @@ class GlobalState {
      await container.read(systemActionProvider.notifier).handleExit();
    }
  
@@ -7407,12 +7966,312 @@ index 089d3de..495815d 100644
        },
      );
      final data = await BaseNavigator.push<String>(context, editorPage);
+diff --git a/lib/views/profiles/node_form.dart b/lib/views/profiles/node_form.dart
+new file mode 100644
+index 0000000..54216f1
+--- /dev/null
++++ b/lib/views/profiles/node_form.dart
+@@ -0,0 +1,227 @@
++import 'package:fl_clash/common/node_manager.dart';
++import 'package:fl_clash/models/models.dart';
++import 'package:flutter/material.dart';
++
++class NodeFormResult {
++  final String name;
++  final Map<String, dynamic> proxy;
++  final String front;
++  final bool useYaml;
++
++  const NodeFormResult({
++    this.name = '',
++    this.proxy = const <String, dynamic>{},
++    this.front = '',
++    this.useYaml = false,
++  });
++}
++
++const _typeFields = <String, List<String>>{
++  'ss': ['cipher', 'password'],
++  'vmess': ['uuid', 'servername'],
++  'vless': ['uuid', 'servername'],
++  'trojan': ['password', 'sni'],
++  'hysteria2': ['password', 'sni'],
++  'tuic': ['uuid', 'password', 'sni'],
++  'anytls': ['password', 'sni'],
++  'socks5': ['username', 'password'],
++  'http': ['username', 'password'],
++};
++
++const _labels = <String, String>{
++  'name': '名称',
++  'server': '服务器地址',
++  'port': '端口',
++  'cipher': '加密方式',
++  'password': '密码',
++  'uuid': 'UUID',
++  'username': '用户名（可选）',
++  'sni': 'SNI（可选）',
++  'servername': 'SNI（可选）',
++};
++
++Future<NodeFormResult?> showNodeForm(BuildContext context, {ProxyNode? node}) {
++  return showDialog<NodeFormResult>(
++    context: context,
++    builder: (_) => _NodeFormDialog(node: node),
++  );
++}
++
++class _NodeFormDialog extends StatefulWidget {
++  final ProxyNode? node;
++
++  const _NodeFormDialog({this.node});
++
++  @override
++  State<_NodeFormDialog> createState() => _NodeFormDialogState();
++}
++
++class _NodeFormDialogState extends State<_NodeFormDialog> {
++  final _controllers = <String, TextEditingController>{};
++  late String _type;
++  late String _front;
++  String? _error;
++
++  @override
++  void initState() {
++    super.initState();
++    _type = widget.node?.type ?? 'ss';
++    _front = widget.node?.front ?? '';
++  }
++
++  @override
++  void dispose() {
++    for (final controller in _controllers.values) {
++      controller.dispose();
++    }
++    super.dispose();
++  }
++
++  TextEditingController _controller(String key) {
++    return _controllers.putIfAbsent(key, () {
++      final value = key == 'name'
++          ? widget.node?.name
++          : widget.node?.proxy[key]?.toString();
++      return TextEditingController(
++        text: value ?? (key == 'cipher' ? 'aes-256-gcm' : ''),
++      );
++    });
++  }
++
++  String _text(String key) => _controller(key).text.trim();
++
++  Future<void> _submit() async {
++    final fields = _typeFields[_type] ?? const <String>[];
++    final port = int.tryParse(_text('port'));
++    final missing = <String>[
++      'name',
++      'server',
++      for (final key in fields)
++        if (key == 'uuid' ||
++            key == 'cipher' ||
++            (key == 'password' && _type != 'socks5' && _type != 'http'))
++          key,
++    ].where((key) => _text(key).isEmpty).toList();
++    if (missing.isNotEmpty) {
++      setState(() => _error = '请填写${_labels[missing.first]}');
++      return;
++    }
++    if (port == null || port < 1 || port > 65535) {
++      setState(() => _error = '端口应为 1-65535');
++      return;
++    }
++    final proxy = <String, dynamic>{
++      ...?widget.node?.proxy,
++      'type': _type,
++      'server': _text('server'),
++      'port': port,
++    };
++    for (final key in fields) {
++      final value = _text(key);
++      if (value.isEmpty) {
++        proxy.remove(key);
++      } else {
++        proxy[key] = value;
++      }
++    }
++    if (widget.node == null) {
++      if (_type == 'vmess') {
++        proxy['alterId'] = 0;
++        proxy['cipher'] = 'auto';
++      }
++      if (_type == 'ss' || _type == 'vmess' || _type == 'vless') {
++        proxy['udp'] = true;
++      }
++    }
++    final error = await nodeManager.checkProxy(_text('name'), proxy);
++    if (!mounted) {
++      return;
++    }
++    if (error != null) {
++      setState(() => _error = error);
++      return;
++    }
++    Navigator.of(context)
++        .pop(NodeFormResult(name: _text('name'), proxy: proxy, front: _front));
++  }
++
++  Widget _field(String key) {
++    return TextField(
++      controller: _controller(key),
++      keyboardType: key == 'port' ? TextInputType.number : null,
++      decoration: InputDecoration(labelText: _labels[key]),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final candidates = nodeManager.frontCandidates
++        .where((name) => name != widget.node?.name)
++        .toList();
++    if (!candidates.contains(_front)) {
++      _front = '';
++    }
++    return AlertDialog(
++      title: Text(widget.node == null ? '添加节点' : '编辑节点'),
++      content: SizedBox(
++        width: 360,
++        child: SingleChildScrollView(
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            spacing: 8,
++            children: [
++              if (widget.node == null)
++                DropdownButtonFormField<String>(
++                  initialValue: _type,
++                  decoration: const InputDecoration(labelText: '协议'),
++                  items: [
++                    for (final type in _typeFields.keys)
++                      DropdownMenuItem(value: type, child: Text(type)),
++                  ],
++                  onChanged: (value) => setState(() => _type = value ?? _type),
++                ),
++              _field('name'),
++              _field('server'),
++              _field('port'),
++              for (final key in _typeFields[_type] ?? const <String>[])
++                _field(key),
++              DropdownButtonFormField<String>(
++                initialValue: _front,
++                isExpanded: true,
++                decoration: const InputDecoration(
++                  labelText: '前置节点（链式代理）',
++                  helperText: '本机 → 前置节点 → 当前节点 → 目标网站',
++                  helperMaxLines: 2,
++                ),
++                items: [
++                  const DropdownMenuItem(value: '', child: Text('不使用')),
++                  for (final name in candidates)
++                    DropdownMenuItem(value: name, child: Text(name)),
++                ],
++                onChanged: (value) => setState(() => _front = value ?? ''),
++              ),
++              if (_error != null)
++                Text(
++                  _error!,
++                  style: TextStyle(color: Theme.of(context).colorScheme.error),
++                ),
++            ],
++          ),
++        ),
++      ),
++      actions: [
++        if (widget.node != null)
++          TextButton(
++            onPressed: () =>
++                Navigator.of(context).pop(const NodeFormResult(useYaml: true)),
++            child: const Text('高级（YAML）'),
++          ),
++        TextButton(
++          onPressed: () => Navigator.of(context).pop(),
++          child: const Text('取消'),
++        ),
++        FilledButton(onPressed: _submit, child: const Text('保存')),
++      ],
++    );
++  }
++}
+diff --git a/lib/views/profiles/node_tools.dart b/lib/views/profiles/node_tools.dart
+new file mode 100644
+index 0000000..4eb30b8
+--- /dev/null
++++ b/lib/views/profiles/node_tools.dart
+@@ -0,0 +1,58 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/core/core.dart';
++import 'package:fl_clash/models/models.dart';
++import 'package:fl_clash/providers/providers.dart';
++import 'package:fl_clash/state.dart';
++import 'package:flutter/services.dart';
++
++String encodeNodes(List<ProxyNode> nodes) {
++  return yaml.encode(<String, dynamic>{
++    'proxies': [for (final node in nodes) node.toProxyMap()],
++  });
++}
++
++Future<void> copyNodes(List<ProxyNode> nodes) async {
++  await Clipboard.setData(ClipboardData(text: encodeNodes(nodes)));
++  globalState.showNotifier('已复制 ${nodes.length} 个节点（含密码，请勿公开分享）');
++}
++
++Future<void> saveNodes(List<ProxyNode> nodes) async {
++  final path = await picker.saveFile(
++    'nodes.yaml',
++    Uint8List.fromList(utf8.encode(encodeNodes(nodes))),
++  );
++  if (path != null) {
++    globalState.showNotifier('已导出 ${nodes.length} 个节点');
++  }
++}
++
++Future<Map<String, int>> testNodes(
++  List<ProxyNode> nodes,
++  void Function(String name, int delay) onResult,
++) async {
++  final loaded = await coreController.validateLoadedProxies();
++  final targets = nodes.where((node) => loaded.contains(node.name)).toList();
++  if (targets.isEmpty) {
++    throw '节点尚未加载到核心，请先开启托管模式';
++  }
++  final url = globalState.container.read(appSettingProvider).testUrl;
++  final results = <String, int>{};
++  for (final batch in targets.batch(8)) {
++    await Future.wait(
++      batch.map((node) async {
++        var value = -1;
++        try {
++          value = (await coreController.getDelay(url, node.name)).value ?? -1;
++        } catch (error) {
++          commonPrint.log('test node ${node.name} failed: $error');
++        }
++        results[node.name] = value;
++        onResult(node.name, value);
++      }),
++    );
++  }
++  return results;
++}
 diff --git a/lib/views/profiles/nodes.dart b/lib/views/profiles/nodes.dart
 new file mode 100644
-index 0000000..429b4f2
+index 0000000..bf7cdd4
 --- /dev/null
 +++ b/lib/views/profiles/nodes.dart
-@@ -0,0 +1,1039 @@
+@@ -0,0 +1,1232 @@
++import 'package:fl_clash/views/profiles/node_tools.dart';
++import 'package:fl_clash/views/profiles/node_form.dart';
++
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -7445,11 +8304,7 @@ index 0000000..429b4f2
 +  String? front,
 +}) async {
 +  try {
-+    final count = await nodeManager.addFromText(
-+      text,
-+      role: role,
-+      front: front,
-+    );
++    final count = await nodeManager.addFromText(text, role: role, front: front);
 +    globalState.showNotifier(
 +      role == NodeRole.landing ? '已添加 $count 个落地节点' : '已添加 $count 个节点',
 +    );
@@ -7569,6 +8424,131 @@ index 0000000..429b4f2
 +
 +class _NodesBodyState extends State<NodesBody>
 +    with _NodeActionStateMixin<NodesBody> {
++  final _delays = <String, int>{};
++  final _selected = <String>{};
++  bool _selecting = false;
++  bool _testing = false;
++
++  Future<void> _handleTest({bool sort = false}) async {
++    if (_testing) {
++      return;
++    }
++    setState(() {
++      _testing = true;
++      _delays.clear();
++    });
++    try {
++      final results = await testNodes(nodeManager.enabledNodes, (name, value) {
++        if (mounted) {
++          setState(() => _delays[name] = value);
++        }
++      });
++      if (sort) {
++        await nodeManager.sortByDelay(results);
++      }
++    } catch (error) {
++      globalState.showNotifier(error.toString());
++    } finally {
++      if (mounted) {
++        setState(() => _testing = false);
++      }
++    }
++  }
++
++  List<ProxyNode> get _selectedNodes =>
++      nodeManager.nodes.where((node) => _selected.contains(node.id)).toList();
++
++  Future<void> _handleRemoveSelected() async {
++    final ids = {for (final node in _selectedNodes) node.id};
++    final confirmed = await globalState.showMessage(
++      title: '批量删除',
++      message: TextSpan(text: '确定删除 ${ids.length} 个节点吗？'),
++      confirmText: '删除',
++    );
++    if (confirmed != true) {
++      return;
++    }
++    await runNodeAction(() async {
++      await nodeManager.removeNodes(ids);
++      _notifySyncError();
++    });
++    if (mounted) {
++      setState(() {
++        _selected.clear();
++        _selecting = false;
++      });
++    }
++  }
++
++  String _delayLabel(ProxyNode node) {
++    final value = _delays[node.name];
++    if (value == null) {
++      return '';
++    }
++    return value > 0 ? ' · $value ms' : ' · 超时';
++  }
++
++  Widget _buildToolbar() {
++    final nodes = nodeManager.nodes;
++    final hasSelection = _selectedNodes.isNotEmpty;
++    return Padding(
++      padding: const EdgeInsets.symmetric(horizontal: 16),
++      child: Wrap(
++        spacing: 8,
++        children: _selecting
++            ? [
++                TextButton(
++                  onPressed: () => setState(() {
++                    if (_selectedNodes.length == nodes.length) {
++                      _selected.clear();
++                    } else {
++                      _selected.addAll(nodes.map((node) => node.id));
++                    }
++                  }),
++                  child: const Text('全选'),
++                ),
++                TextButton(
++                  onPressed: hasSelection
++                      ? () => copyNodes(_selectedNodes)
++                      : null,
++                  child: const Text('复制'),
++                ),
++                TextButton(
++                  onPressed: hasSelection
++                      ? () => saveNodes(_selectedNodes)
++                      : null,
++                  child: const Text('导出文件'),
++                ),
++                TextButton(
++                  onPressed: hasSelection ? _handleRemoveSelected : null,
++                  child: const Text('删除'),
++                ),
++                TextButton(
++                  onPressed: () => setState(() {
++                    _selecting = false;
++                    _selected.clear();
++                  }),
++                  child: const Text('完成'),
++                ),
++              ]
++            : [
++                TextButton(
++                  onPressed: _testing ? null : _handleTest,
++                  child: Text(_testing ? '测速中…' : '全部测速'),
++                ),
++                TextButton(
++                  onPressed: _testing ? null : () => _handleTest(sort: true),
++                  child: const Text('测速并排序'),
++                ),
++                TextButton(
++                  onPressed: () => setState(() => _selecting = true),
++                  child: const Text('批量管理 / 导出'),
++                ),
++              ],
++      ),
++    );
++  }
++
 +  Future<void> _handleToggleManaged(bool value) async {
 +    await runNodeAction(() async {
 +      await nodeManager.setManagedEnabled(value);
@@ -7578,9 +8558,8 @@ index 0000000..429b4f2
 +        return;
 +      }
 +      if (value) {
-+        globalState.container
-+            .read(currentPageLabelProvider.notifier)
-+            .value = PageLabel.proxies;
++        globalState.container.read(currentPageLabelProvider.notifier).value =
++            PageLabel.proxies;
 +      }
 +      globalState.showNotifier(
 +        value ? '已启用托管模式，当前使用「$managedProfileLabel」独立配置' : '已关闭托管模式，已恢复原配置',
@@ -7623,6 +8602,30 @@ index 0000000..429b4f2
 +  }
 +
 +  Future<void> _handleEditNode(ProxyNode node) async {
++    if (_handling) {
++      return;
++    }
++    final result = await showNodeForm(context, node: node);
++    if (result == null) {
++      return;
++    }
++    if (result.useYaml) {
++      await _handleEditNodeYaml(node);
++      return;
++    }
++    await runNodeAction(() async {
++      await nodeManager.updateNode(
++        node.id,
++        name: result.name,
++        proxy: result.proxy,
++        role: result.front.isEmpty ? NodeRole.regular : NodeRole.landing,
++        front: result.front,
++      );
++      _notifySyncError();
++    });
++  }
++
++  Future<void> _handleEditNodeYaml(ProxyNode node) async {
 +    if (_handling) {
 +      return;
 +    }
@@ -7783,9 +8786,19 @@ index 0000000..429b4f2
 +    );
 +  }
 +
++  void _toggleSelected(ProxyNode node) {
++    setState(() {
++      if (!_selected.remove(node.id)) {
++        _selected.add(node.id);
++      }
++    });
++  }
++
 +  Widget _buildNodeCard(BuildContext context, ProxyNode node) {
 +    final roleLabel = node.isLanding
-+        ? '落地节点 · ${node.frontLabel}'
++        ? (node.front.isEmpty
++              ? '落地节点 · 直连'
++              : '链式代理：本机 → ${node.front} → ${node.name}')
 +        : '常规节点';
 +    return CommonCard(
 +      type: CommonCardType.filled,
@@ -7797,29 +8810,38 @@ index 0000000..429b4f2
 +              : (node.enabled ? Icons.cloud_queue : Icons.cloud_off_outlined),
 +        ),
 +        title: Text(node.name),
-+        subtitle: Text('${node.serverLabel}\n$roleLabel'),
-+        trailing: Row(
-+          mainAxisSize: MainAxisSize.min,
-+          children: [
-+            Switch(
-+              value: node.enabled,
-+              onChanged: _handling
-+                  ? null
-+                  : (value) => _handleToggleNode(node, value),
-+            ),
-+            IconButton(
-+              tooltip: '节点类型',
-+              onPressed: _handling ? null : () => _handleEditNodeRole(node),
-+              icon: const Icon(Icons.tune),
-+            ),
-+            IconButton(
-+              tooltip: '删除节点',
-+              onPressed: _handling ? null : () => _handleRemoveNode(node),
-+              icon: const Icon(Icons.delete_outline),
-+            ),
-+          ],
-+        ),
-+        onTap: _handling ? null : () => _handleEditNode(node),
++        subtitle: Text('${node.serverLabel}${_delayLabel(node)}\n$roleLabel'),
++        trailing: _selecting
++            ? Checkbox(
++                value: _selected.contains(node.id),
++                onChanged: (_) => _toggleSelected(node),
++              )
++            : Row(
++                mainAxisSize: MainAxisSize.min,
++                children: [
++                  Switch(
++                    value: node.enabled,
++                    onChanged: _handling
++                        ? null
++                        : (value) => _handleToggleNode(node, value),
++                  ),
++                  IconButton(
++                    tooltip: '链式代理',
++                    onPressed: _handling
++                        ? null
++                        : () => _handleEditNodeRole(node),
++                    icon: const Icon(Icons.tune),
++                  ),
++                  IconButton(
++                    tooltip: '删除节点',
++                    onPressed: _handling ? null : () => _handleRemoveNode(node),
++                    icon: const Icon(Icons.delete_outline),
++                  ),
++                ],
++              ),
++        onTap: _selecting
++            ? () => _toggleSelected(node)
++            : (_handling ? null : () => _handleEditNode(node)),
 +      ),
 +    );
 +  }
@@ -7830,35 +8852,50 @@ index 0000000..429b4f2
 +      animation: nodeManager,
 +      builder: (context, _) {
 +        final nodes = nodeManager.nodes;
-+        return ListView(
++        return ReorderableListView.builder(
 +          key: const PageStorageKey<String>('managedNodes'),
 +          padding: const EdgeInsets.only(top: 8, bottom: 88),
-+          children: [
-+            Padding(
-+              padding: const EdgeInsets.symmetric(
-+                horizontal: 16,
-+                vertical: 8,
++          header: Column(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              Padding(
++                padding: const EdgeInsets.symmetric(
++                  horizontal: 16,
++                  vertical: 8,
++                ),
++                child: _buildManagedCard(context),
 +              ),
-+              child: _buildManagedCard(context),
-+            ),
-+            if (nodes.isEmpty)
-+              const SizedBox(
-+                height: 320,
-+                child: NullStatus(label: '暂无节点，点击右上角 + 添加节点'),
-+              )
-+            else ...[
-+              const ListHeader(title: '节点'),
-+              ...nodes.map(
-+                (node) => Padding(
-+                  padding: const EdgeInsets.symmetric(
-+                    horizontal: 16,
-+                    vertical: 4,
-+                  ),
-+                  child: _buildNodeCard(context, node),
++              const Padding(
++                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 4),
++                child: Text(
++                  '无需订阅：① 添加节点 → ② 开启托管模式 → ③ 到代理页选择节点。\n'
++                  '链式代理：点击出口节点，在「前置节点」中选择中转节点。',
 +                ),
 +              ),
++              ListItem(
++                leading: const Icon(Icons.add_circle_outline),
++                title: const Text('添加节点'),
++                onTap: _handling ? null : () => showAddNodeView(context),
++              ),
++              if (nodes.isEmpty)
++                const SizedBox(
++                  height: 320,
++                  child: NullStatus(label: '暂无节点，点击右上角 + 添加节点'),
++                )
++              else ...[
++                const ListHeader(title: '节点（长按拖动排序）'),
++                _buildToolbar(),
++              ],
 +            ],
-+          ],
++          ),
++          itemCount: nodes.length,
++          onReorder: (oldIndex, newIndex) =>
++              runNodeAction(() => nodeManager.reorder(oldIndex, newIndex)),
++          itemBuilder: (context, index) => Padding(
++            key: ValueKey(nodes[index].id),
++            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
++            child: _buildNodeCard(context, nodes[index]),
++          ),
 +        );
 +      },
 +    );
@@ -7945,10 +8982,7 @@ index 0000000..429b4f2
 +              labelText: '前置代理',
 +              helperText: '落地节点会通过该前置代理建立连接（dialer-proxy）',
 +              helperMaxLines: 2,
-+              contentPadding: EdgeInsets.symmetric(
-+                horizontal: 12,
-+                vertical: 4,
-+              ),
++              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
 +            ),
 +            child: DropdownButtonHideUnderline(
 +              child: DropdownButton<String>(
@@ -7971,9 +9005,7 @@ index 0000000..429b4f2
 +              padding: const EdgeInsets.only(top: 6),
 +              child: Text(
 +                '暂无可用前置代理，请先添加并启用常规节点。',
-+                style: textTheme.bodySmall?.copyWith(
-+                  color: colorScheme.error,
-+                ),
++                style: textTheme.bodySmall?.copyWith(color: colorScheme.error),
 +              ),
 +            ),
 +        ],
@@ -7994,6 +9026,21 @@ index 0000000..429b4f2
 +    with _NodeActionStateMixin<AddNodeView> {
 +  NodeRole _role = NodeRole.regular;
 +  String _front = '';
++
++  Future<void> _handleForm() async {
++    final result = await showNodeForm(context);
++    if (result == null) {
++      return;
++    }
++    await runNodeAction(() async {
++      await nodeManager.addNode(
++        name: result.name,
++        proxy: result.proxy,
++        front: result.front,
++      );
++      globalState.showNotifier('已添加节点');
++    });
++  }
 +
 +  Future<void> _handleClipboard() async {
 +    await runNodeAction(() async {
@@ -8142,6 +9189,12 @@ index 0000000..429b4f2
 +                      mainAxisSize: MainAxisSize.min,
 +                      children: [
 +                        ListItem(
++                          leading: const Icon(Icons.edit_note),
++                          title: const Text('填表添加'),
++                          subtitle: const Text('逐项填写服务器、端口、密码，可直接设置链式代理'),
++                          onTap: _handling ? null : _handleForm,
++                        ),
++                        ListItem(
 +                          leading: const Icon(Icons.content_paste_sharp),
 +                          title: const Text('从剪贴板导入'),
 +                          subtitle: const Text('支持分享链接、订阅内容与 Clash 配置片段'),
@@ -8166,7 +9219,7 @@ index 0000000..429b4f2
 +                        const Divider(height: 1),
 +                        ListItem(
 +                          leading: const Icon(Icons.edit_note),
-+                          title: const Text('手动输入'),
++                          title: const Text('文本输入'),
 +                          subtitle: const Text('在编辑器中粘贴或编写节点内容'),
 +                          onTap: _handling ? null : _handleManual,
 +                        ),
@@ -8289,9 +9342,7 @@ index 0000000..429b4f2
 +class ManagedOptionsView extends StatelessWidget {
 +  const ManagedOptionsView({super.key});
 +
-+  Future<void> _updateOptions(
-+    ManagedOptions options,
-+  ) async {
++  Future<void> _updateOptions(ManagedOptions options) async {
 +    try {
 +      await nodeManager.setOptions(options);
 +      _notifySyncError();
@@ -8326,9 +9377,8 @@ index 0000000..429b4f2
 +                        title: const Text(managedAutoGroupName),
 +                        subtitle: const Text('自动选择延迟最低的常规节点'),
 +                        value: options.autoGroup,
-+                        onChanged: (value) => _updateOptions(
-+                          options.copyWith(autoGroup: value),
-+                        ),
++                        onChanged: (value) =>
++                            _updateOptions(options.copyWith(autoGroup: value)),
 +                      ),
 +                      const Divider(height: 1),
 +                      ListItem.toggle(
@@ -8390,9 +9440,8 @@ index 0000000..429b4f2
 +                    title: const Text('规则分流'),
 +                    subtitle: const Text('按规则集分流，关闭后全部流量走默认代理'),
 +                    value: options.ruleRouting,
-+                    onChanged: (value) => _updateOptions(
-+                      options.copyWith(ruleRouting: value),
-+                    ),
++                    onChanged: (value) =>
++                        _updateOptions(options.copyWith(ruleRouting: value)),
 +                  ),
 +                ),
 +              ),
@@ -10802,6 +11851,53 @@ index 0000000..4e5da87
 +        throwsA(isA<StateError>()),
 +      );
 +    });
++  });
++}
+diff --git a/test/common/managed_geosite_test.dart b/test/common/managed_geosite_test.dart
+new file mode 100644
+index 0000000..048abb6
+--- /dev/null
++++ b/test/common/managed_geosite_test.dart
+@@ -0,0 +1,41 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:fl_clash/common/managed_config.dart';
++import 'package:test/test.dart';
++
++(int, int) _varint(List<int> data, int offset) {
++  var value = 0;
++  var shift = 0;
++  while (true) {
++    final byte = data[offset++];
++    value |= (byte & 0x7f) << shift;
++    shift += 7;
++    if (byte < 0x80) {
++      return (value, offset);
++    }
++  }
++}
++
++void main() {
++  test('every managed rule tag exists in bundled GEOSITE.dat', () {
++    final data = File('assets/data/GEOSITE.dat').readAsBytesSync();
++    final tags = <String>{};
++    var offset = 0;
++    while (offset < data.length) {
++      final (length, start) = _varint(data, offset + 1);
++      final (nameLength, nameStart) = _varint(data, start + 1);
++      tags.add(
++        utf8
++            .decode(data.sublist(nameStart, nameStart + nameLength))
++            .toLowerCase(),
++      );
++      offset = start + length;
++    }
++    for (final ruleSet in managedRuleSets) {
++      for (final tag in ruleSet.tags) {
++        expect(tags, contains(tag));
++      }
++    }
 +  });
 +}
 diff --git a/test/common/node_parser_test.dart b/test/common/node_parser_test.dart

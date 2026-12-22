@@ -20,6 +20,9 @@
   ],
   "files": [
     "android/app/src/main/kotlin/com/follow/clash/MainActivity.kt",
+    "android/app/src/main/kotlin/com/follow/clash/NodeSwitcher.kt",
+    "android/app/src/main/kotlin/com/follow/clash/QuickActionActivity.kt",
+    "android/app/src/main/kotlin/com/follow/clash/ServiceState.kt",
     "android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt",
     "android/service/src/main/java/com/follow/clash/service/modules/NotificationModule.kt",
     "arb/intl_en.arb",
@@ -35,13 +38,17 @@
     "lib/common/geo_mirror.dart",
     "lib/common/light_mode.dart",
     "lib/common/managed_config.dart",
+    "lib/common/native_selection.dart",
+    "lib/common/node_check.dart",
     "lib/common/node_manager.dart",
     "lib/common/node_parser.dart",
     "lib/common/path.dart",
     "lib/common/pinyin.dart",
     "lib/common/preferences.dart",
+    "lib/common/task.dart",
     "lib/common/yaml_folding.dart",
     "lib/common/yaml_outline.dart",
+    "lib/core/controller.dart",
     "lib/enum/enum.dart",
     "lib/l10n/intl/messages_en.dart",
     "lib/l10n/intl/messages_ja.dart",
@@ -77,6 +84,8 @@
     "lib/views/dashboard/widgets/widgets.dart",
     "lib/views/profiles/add.dart",
     "lib/views/profiles/edit.dart",
+    "lib/views/profiles/node_form.dart",
+    "lib/views/profiles/node_tools.dart",
     "lib/views/profiles/nodes.dart",
     "lib/views/profiles/profiles.dart",
     "lib/views/proxies/card.dart",
@@ -96,6 +105,7 @@
     "test/common/geo_mirror_test.dart",
     "test/common/light_mode_test.dart",
     "test/common/managed_config_test.dart",
+    "test/common/managed_geosite_test.dart",
     "test/common/node_parser_test.dart",
     "test/common/pinyin_test.dart",
     "test/common/proxy_switch_test.dart",
@@ -629,6 +639,58 @@
         {
           "file": "lib/l10n/l10n.dart",
           "text": "String get goToLine {"
+        }
+      ]
+    },
+    {
+      "id": "background-switch-node-form",
+      "title": "后台切换节点与填表编辑节点",
+      "markers": [
+        {
+          "file": "android/app/src/main/kotlin/com/follow/clash/NodeSwitcher.kt",
+          "text": "object NodeSwitcher"
+        },
+        {
+          "file": "android/app/src/main/kotlin/com/follow/clash/QuickActionActivity.kt",
+          "text": "NodeSwitcher.switchNext()"
+        },
+        {
+          "file": "android/app/src/main/kotlin/com/follow/clash/ServiceState.kt",
+          "text": "applyNodeSelection"
+        },
+        {
+          "file": "lib/common/native_selection.dart",
+          "text": "consumeNativeSelection"
+        },
+        {
+          "file": "lib/views/profiles/node_form.dart",
+          "text": "showNodeForm"
+        },
+        {
+          "file": "test/common/managed_geosite_test.dart",
+          "text": "every managed rule tag exists"
+        }
+      ]
+    },
+    {
+      "id": "node-backup-test-sort",
+      "title": "节点备份导出、测速、排序、批量删除与保存前检查",
+      "markers": [
+        {
+          "file": "lib/common/node_check.dart",
+          "text": "checkNodeFields"
+        },
+        {
+          "file": "lib/views/profiles/node_tools.dart",
+          "text": "testNodes"
+        },
+        {
+          "file": "lib/core/controller.dart",
+          "text": "validateLoadedProxies"
+        },
+        {
+          "file": "lib/common/task.dart",
+          "text": "NodeManager.fileName"
         }
       ]
     }
