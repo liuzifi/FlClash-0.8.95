@@ -154,7 +154,7 @@
         },
         {
           "file": "lib/views/profiles/profiles.dart",
-          "text": "selectedProfile.realLabel == managedProfileLabel"
+          "text": "profile.realLabel == managedProfileLabel"
         },
         {
           "file": "lib/common/common.dart",
@@ -691,6 +691,36 @@
         {
           "file": "lib/common/task.dart",
           "text": "NodeManager.fileName"
+        }
+      ]
+    },
+    {
+      "id": "profile-search-locate-ws-edit",
+      "title": "配置页搜索定位与节点 WS Host/Path 编辑",
+      "markers": [
+        {
+          "file": "lib/views/profiles/profiles.dart",
+          "text": "AppBarSearchState(onSearch: _onSearch)"
+        },
+        {
+          "file": "lib/views/profiles/profiles.dart",
+          "text": "matchesWithPinyin(profile.realLabel, query)"
+        },
+        {
+          "file": "lib/views/profiles/profiles.dart",
+          "text": "_handleLocateCurrentProfile"
+        },
+        {
+          "file": "lib/views/profiles/node_form.dart",
+          "text": "'WS Host（可选）'"
+        },
+        {
+          "file": "lib/views/profiles/node_form.dart",
+          "text": "void _applyWsOptions("
+        },
+        {
+          "file": "lib/views/profiles/node_form.dart",
+          "text": "proxy['network'] = 'ws';"
         }
       ]
     }

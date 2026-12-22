@@ -7968,10 +7968,10 @@ index 089d3de..495815d 100644
      final data = await BaseNavigator.push<String>(context, editorPage);
 diff --git a/lib/views/profiles/node_form.dart b/lib/views/profiles/node_form.dart
 new file mode 100644
-index 0000000..54216f1
+index 0000000..452a912
 --- /dev/null
 +++ b/lib/views/profiles/node_form.dart
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,307 @@
 +import 'package:fl_clash/common/node_manager.dart';
 +import 'package:fl_clash/models/models.dart';
 +import 'package:flutter/material.dart';
@@ -8012,7 +8012,77 @@ index 0000000..54216f1
 +  'username': '用户名（可选）',
 +  'sni': 'SNI（可选）',
 +  'servername': 'SNI（可选）',
++  'wsHost': 'WS Host（可选）',
++  'wsPath': 'WS Path（可选）',
 +};
++
++const _wsTypes = <String>{'vmess', 'vless', 'trojan'};
++
++Map<String, dynamic>? _asStringMap(Object? value) {
++  if (value is Map) {
++    return Map<String, dynamic>.from(value);
++  }
++  return null;
++}
++
++String _readWsHost(Map<String, dynamic>? proxy) {
++  final opts = _asStringMap(proxy?['ws-opts']);
++  final headers = _asStringMap(opts?['headers']);
++  if (headers == null) {
++    return '';
++  }
++  for (final entry in headers.entries) {
++    if (entry.key.toLowerCase() != 'host') {
++      continue;
++    }
++    final value = entry.value;
++    if (value is List) {
++      return value.isEmpty ? '' : value.first.toString().trim();
++    }
++    return value?.toString().trim() ?? '';
++  }
++  return '';
++}
++
++String _readWsPath(Map<String, dynamic>? proxy) {
++  final opts = _asStringMap(proxy?['ws-opts']);
++  final value = opts?['path'];
++  if (value is List) {
++    return value.isEmpty ? '' : value.first.toString().trim();
++  }
++  return value?.toString().trim() ?? '';
++}
++
++void _applyWsOptions(
++  Map<String, dynamic> proxy, {
++  required String host,
++  required String path,
++}) {
++  final opts = _asStringMap(proxy['ws-opts']) ?? <String, dynamic>{};
++  if (path.isEmpty) {
++    opts.remove('path');
++  } else {
++    opts['path'] = path;
++  }
++  final headers = _asStringMap(opts['headers']) ?? <String, dynamic>{};
++  headers.removeWhere((key, _) => key.toLowerCase() == 'host');
++  if (host.isNotEmpty) {
++    headers['Host'] = host;
++  }
++  if (headers.isEmpty) {
++    opts.remove('headers');
++  } else {
++    opts['headers'] = headers;
++  }
++  if (opts.isEmpty) {
++    proxy.remove('ws-opts');
++  } else {
++    proxy['ws-opts'] = opts;
++  }
++  if (host.isNotEmpty || path.isNotEmpty) {
++    proxy['network'] = 'ws';
++  }
++}
 +
 +Future<NodeFormResult?> showNodeForm(BuildContext context, {ProxyNode? node}) {
 +  return showDialog<NodeFormResult>(
@@ -8053,9 +8123,12 @@ index 0000000..54216f1
 +
 +  TextEditingController _controller(String key) {
 +    return _controllers.putIfAbsent(key, () {
-+      final value = key == 'name'
-+          ? widget.node?.name
-+          : widget.node?.proxy[key]?.toString();
++      final value = switch (key) {
++        'name' => widget.node?.name,
++        'wsHost' => _readWsHost(widget.node?.proxy),
++        'wsPath' => _readWsPath(widget.node?.proxy),
++        _ => widget.node?.proxy[key]?.toString(),
++      };
 +      return TextEditingController(
 +        text: value ?? (key == 'cipher' ? 'aes-256-gcm' : ''),
 +      );
@@ -8097,6 +8170,9 @@ index 0000000..54216f1
 +      } else {
 +        proxy[key] = value;
 +      }
++    }
++    if (_wsTypes.contains(_type)) {
++      _applyWsOptions(proxy, host: _text('wsHost'), path: _text('wsPath'));
 +    }
 +    if (widget.node == null) {
 +      if (_type == 'vmess') {
@@ -8159,6 +8235,10 @@ index 0000000..54216f1
 +              _field('port'),
 +              for (final key in _typeFields[_type] ?? const <String>[])
 +                _field(key),
++              if (_wsTypes.contains(_type)) ...[
++                _field('wsHost'),
++                _field('wsPath'),
++              ],
 +              DropdownButtonFormField<String>(
 +                initialValue: _front,
 +                isExpanded: true,
@@ -9502,10 +9582,18 @@ index 0000000..bf7cdd4
 +  }
 +}
 diff --git a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
-index fc2be8f..b3dfc16 100644
+index fc2be8f..8a1fd63 100644
 --- a/lib/views/profiles/profiles.dart
 +++ b/lib/views/profiles/profiles.dart
-@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -3,6 +3,7 @@ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/common/pinyin.dart';
+ import 'package:fl_clash/core/controller.dart';
+ import 'package:fl_clash/enum/enum.dart';
+ import 'package:fl_clash/models/models.dart';
+@@ -17,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
  
  import 'add.dart';
  import 'edit.dart';
@@ -9513,7 +9601,7 @@ index fc2be8f..b3dfc16 100644
  import 'preview.dart';
  
  class ProfilesView extends StatefulWidget {
-@@ -26,9 +27,72 @@ class ProfilesView extends StatefulWidget {
+@@ -26,9 +28,105 @@ class ProfilesView extends StatefulWidget {
    State<ProfilesView> createState() => _ProfilesViewState();
  }
  
@@ -9523,6 +9611,9 @@ index fc2be8f..b3dfc16 100644
    Function? applyConfigDebounce;
    bool _isUpdating = false;
 +  final GlobalKey _currentProfileKey = GlobalKey();
++  final GlobalKey<CommonScaffoldState> _scaffoldKey = GlobalKey();
++  late final _searchState = AppBarSearchState(onSearch: _onSearch);
++  String _searchQuery = '';
 +  bool _located = false;
 +
 +  late final AnimationController _flashController = AnimationController(
@@ -9558,36 +9649,66 @@ index fc2be8f..b3dfc16 100644
 +    if (_showNodes == showNodes) {
 +      return;
 +    }
++    if (showNodes) {
++      _exitSearchIfNeeded();
++    }
 +    _flashController.forward(from: 0);
 +    setState(() => _showNodes = showNodes);
 +  }
 +
 +  void _handleToggleMode() {
++    if (!_showNodes) {
++      _exitSearchIfNeeded();
++    }
 +    _flashController.forward(from: 0);
 +    setState(() => _showNodes = !_showNodes);
 +  }
 +
-+  void _locateCurrentProfile() {
-+    if (_located) {
++  void _onSearch(String value) {
++    final query = value.trim().toLowerCase();
++    if (_searchQuery == query) {
 +      return;
 +    }
-+    _located = true;
++    setState(() => _searchQuery = query);
++  }
++
++  void _exitSearchIfNeeded() {
++    if (_searchQuery.isEmpty) {
++      return;
++    }
++    _scaffoldKey.currentState?.handleExitSearching();
++    if (_searchQuery.isNotEmpty && mounted) {
++      setState(() => _searchQuery = '');
++    }
++  }
++
++  void _locateCurrentProfile() {
++    final targetContext = _currentProfileKey.currentContext;
++    if (targetContext == null || !targetContext.mounted) {
++      return;
++    }
++    Scrollable.ensureVisible(
++      targetContext,
++      alignment: 0.5,
++      duration: MediaQuery.disableAnimationsOf(targetContext)
++          ? Duration.zero
++          : commonDuration,
++      curve: Curves.easeInOut,
++    );
++  }
++
++  void _handleLocateCurrentProfile() {
++    _exitSearchIfNeeded();
 +    WidgetsBinding.instance.addPostFrameCallback((_) {
-+      final targetContext = _currentProfileKey.currentContext;
-+      if (!mounted || targetContext == null) {
-+        return;
++      if (mounted) {
++        _locateCurrentProfile();
 +      }
-+      Scrollable.ensureVisible(
-+        targetContext,
-+        duration: commonDuration,
-+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-+      );
 +    });
 +  }
  
    // final GlobalKey _targetKey = GlobalKey();
  
-@@ -87,32 +151,79 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -87,32 +185,88 @@ class _ProfilesViewState extends State<ProfilesView> {
      _isUpdating = false;
    }
  
@@ -9628,8 +9749,17 @@ index fc2be8f..b3dfc16 100644
 +    );
 +  }
 +
-+  List<Widget> _buildActions(List<Profile> profiles) {
++  List<Widget> _buildActions(
++    List<Profile> profiles, {
++    required bool hasCurrentProfile,
++  }) {
 +    return [
++      if (!_showNodes && hasCurrentProfile)
++        IconButton(
++          tooltip: context.appLocalizations.currentProfile,
++          onPressed: _handleLocateCurrentProfile,
++          icon: const Icon(Icons.adjust, weight: 1),
++        ),
 +      _buildModeSwitchAction(),
 +      if (_showNodes) ...[
 +        IconButton(
@@ -9688,7 +9818,7 @@ index fc2be8f..b3dfc16 100644
      return CommonFloatingActionButton(
        onPressed: _handleShowAddExtendPage,
        icon: const Icon(Icons.add),
-@@ -120,6 +231,66 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -120,6 +274,88 @@ class _ProfilesViewState extends State<ProfilesView> {
      );
    }
  
@@ -9700,7 +9830,29 @@ index fc2be8f..b3dfc16 100644
 +        illustration: const ProfileEmptyIllustration(),
 +      );
 +    }
-+    _locateCurrentProfile();
++    final query = _searchQuery;
++    final visibleProfiles = query.isEmpty
++        ? state.profiles
++        : state.profiles
++              .where((profile) => matchesWithPinyin(profile.realLabel, query))
++              .toList();
++    final hasCurrentProfile = state.profiles.any(
++      (profile) => profile.id == state.currentProfileId,
++    );
++    if (!_located && hasCurrentProfile && query.isEmpty) {
++      _located = true;
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (mounted) {
++          _locateCurrentProfile();
++        }
++      });
++    }
++    if (visibleProfiles.isEmpty) {
++      return NullStatus(
++        label: appLocalizations.noData,
++        illustration: const ProfileEmptyIllustration(),
++      );
++    }
 +    final spacing = 14.mAp;
 +    return LayoutBuilder(
 +      builder: (_, constraints) {
@@ -9723,20 +9875,20 @@ index fc2be8f..b3dfc16 100644
 +              crossAxisSpacing: spacing,
 +              crossAxisCount: columns,
 +              children: [
-+                for (int i = 0; i < state.profiles.length; i++)
++                for (final profile in visibleProfiles)
 +                  GridItem(
++                    key: ValueKey(profile.id),
 +                    child: ProfileItem(
-+                      key: state.profiles[i].id == state.currentProfileId
++                      key: profile.id == state.currentProfileId
 +                          ? _currentProfileKey
 +                          : null,
-+                      profile: state.profiles[i],
++                      profile: profile,
 +                      groupValue: state.currentProfileId,
 +                      onChanged: (profileId) {
 +                        ref
 +                            .read(currentProfileIdProvider.notifier)
 +                            .value = profileId;
-+                        final selectedProfile = state.profiles[i];
-+                        if (selectedProfile.realLabel == managedProfileLabel) {
++                        if (profile.realLabel == managedProfileLabel) {
 +                          ref
 +                              .read(currentPageLabelProvider.notifier)
 +                              .value = PageLabel.proxies;
@@ -9755,17 +9907,21 @@ index fc2be8f..b3dfc16 100644
    @override
    Widget build(BuildContext context) {
      return Consumer(
-@@ -127,59 +298,19 @@ class _ProfilesViewState extends State<ProfilesView> {
+@@ -127,59 +363,27 @@ class _ProfilesViewState extends State<ProfilesView> {
          final appLocalizations = context.appLocalizations;
          final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
          final state = ref.watch(profilesStateProvider);
 -        final spacing = 14.mAp;
++        final hasCurrentProfile = state.profiles.any(
++          (profile) => profile.id == state.currentProfileId,
++        );
          return CommonScaffold(
++          key: _scaffoldKey,
            isLoading: isLoading,
 -          title: appLocalizations.profiles,
 +          title: _showNodes ? '节点' : appLocalizations.profiles,
            floatingActionButton: _buildFAB(),
-           actions: _buildActions(state.profiles),
+-          actions: _buildActions(state.profiles),
 -          body: state.profiles.isEmpty
 -              ? NullStatus(
 -                  label: appLocalizations.nullProfileDesc,
@@ -9813,6 +9969,11 @@ index fc2be8f..b3dfc16 100644
 -                    );
 -                  },
 -                ),
++          actions: _buildActions(
++            state.profiles,
++            hasCurrentProfile: hasCurrentProfile,
++          ),
++          searchState: _showNodes ? null : _searchState,
 +          body: SlidePages(
 +            index: _showNodes ? 1 : 0,
 +            onChanged: _handleSlideChanged,
@@ -9824,7 +9985,7 @@ index fc2be8f..b3dfc16 100644
          );
        },
      );
-@@ -308,11 +439,9 @@ class ProfileItem extends StatelessWidget {
+@@ -308,11 +512,9 @@ class ProfileItem extends StatelessWidget {
    }
  
    List<Widget> _buildUrlProfileInfo(BuildContext context) {
@@ -9837,7 +9998,7 @@ index fc2be8f..b3dfc16 100644
        LastUpdateTimeText(
          lastUpdateDate: profile.lastUpdateDate,
          style: context.textTheme.labelMedium?.toLighter,
-@@ -552,16 +681,46 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
+@@ -552,16 +754,46 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
      profiles = List.from(widget.profiles);
    }
  
@@ -9887,7 +10048,7 @@ index fc2be8f..b3dfc16 100644
          ),
          title: Text(profile.realLabel),
        ),
-@@ -583,14 +742,7 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
+@@ -583,14 +815,7 @@ class _ReorderableProfilesSheetState extends State<ReorderableProfilesSheet> {
            proxyDecorator: (child, index, animation) {
              return commonProxyDecorator(_buildItem(index), index, animation);
            },
