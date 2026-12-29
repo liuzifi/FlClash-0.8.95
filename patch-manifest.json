@@ -32,8 +32,10 @@
     "lib/application.dart",
     "lib/common/common.dart",
     "lib/common/compute.dart",
+    "lib/common/dashboard_assets.dart",
     "lib/common/dns_validator.dart",
     "lib/common/editor_draft.dart",
+    "lib/common/external_controller.dart",
     "lib/common/favorite_proxies.dart",
     "lib/common/geo_mirror.dart",
     "lib/common/light_mode.dart",
@@ -49,6 +51,7 @@
     "lib/common/yaml_folding.dart",
     "lib/common/yaml_outline.dart",
     "lib/core/controller.dart",
+    "lib/core/interface.dart",
     "lib/enum/enum.dart",
     "lib/l10n/intl/messages_en.dart",
     "lib/l10n/intl/messages_ja.dart",
@@ -56,6 +59,7 @@
     "lib/l10n/intl/messages_zh_CN.dart",
     "lib/l10n/l10n.dart",
     "lib/manager/android_manager.dart",
+    "lib/manager/core_manager.dart",
     "lib/models/common.dart",
     "lib/models/config.dart",
     "lib/models/generated/config.g.dart",
@@ -77,8 +81,12 @@
     "lib/views/backup_and_restore.dart",
     "lib/views/config/advanced.dart",
     "lib/views/config/dns.dart",
+    "lib/views/config/external_controller.dart",
+    "lib/views/config/general.dart",
     "lib/views/config/scripts.dart",
+    "lib/views/dashboard/dashboard.dart",
     "lib/views/dashboard/widgets/add_profile.dart",
+    "lib/views/dashboard/widgets/config_shortcuts.dart",
     "lib/views/dashboard/widgets/current_profile.dart",
     "lib/views/dashboard/widgets/favorite_proxies.dart",
     "lib/views/dashboard/widgets/widgets.dart",
@@ -94,13 +102,16 @@
     "lib/views/settings_search.dart",
     "lib/views/tools.dart",
     "lib/widgets/input.dart",
+    "lib/widgets/list.dart",
     "lib/widgets/scaffold.dart",
+    "lib/widgets/settings_focus.dart",
     "lib/widgets/slide_pages.dart",
     "lib/widgets/subscription_info_view.dart",
     "lib/widgets/widgets.dart",
     "test/common/current_node_test.dart",
     "test/common/dns_validator_test.dart",
     "test/common/editor_draft_test.dart",
+    "test/common/external_controller_test.dart",
     "test/common/favorite_proxies_test.dart",
     "test/common/geo_mirror_test.dart",
     "test/common/light_mode_test.dart",
@@ -111,11 +122,116 @@
     "test/common/proxy_switch_test.dart",
     "test/common/yaml_folding_test.dart",
     "test/common/yaml_outline_test.dart",
+    "test/core/protocol_contract_test.dart",
     "test/models/node_test.dart",
     "test/providers/filter_groups_test.dart",
-    "test/views/settings_search_test.dart"
+    "test/views/settings_search_test.dart",
+    "test/widgets/dashboard_config_shortcuts_test.dart",
+    "test/widgets/settings_focus_test.dart"
   ],
   "features": [
+    {
+      "id": "dashboard-config-layout",
+      "title": "仪表盘配置图标、快捷入口与卡片布局",
+      "markers": [
+        {
+          "file": "lib/views/dashboard/dashboard.dart",
+          "text": "DashboardConfigShortcuts("
+        },
+        {
+          "file": "lib/views/dashboard/widgets/config_shortcuts.dart",
+          "text": "class DashboardConfigShortcuts extends StatelessWidget"
+        },
+        {
+          "file": "lib/views/dashboard/widgets/current_profile.dart",
+          "text": "Icons.description_outlined"
+        },
+        {
+          "file": "test/widgets/dashboard_config_shortcuts_test.dart",
+          "text": "configuration shortcuts invoke their own destinations"
+        }
+      ]
+    },
+    {
+      "id": "external-controller-panels",
+      "title": "外部控制器端口密钥与 Zashboard、MetaCubeXD、Yacd 面板",
+      "markers": [
+        {
+          "file": "lib/common/external_controller.dart",
+          "text": "void applyExternalControllerSettings("
+        },
+        {
+          "file": "lib/common/dashboard_assets.dart",
+          "text": "Future<String> ensureDashboardAssets() =>"
+        },
+        {
+          "file": "lib/common/preferences.dart",
+          "text": "Future<ExternalControllerSettings> loadExternalController() =>"
+        },
+        {
+          "file": "lib/common/task.dart",
+          "text": "final controller = await preferences.loadExternalController();"
+        },
+        {
+          "file": "lib/core/interface.dart",
+          "text": "arguments: updateParams.toJson()..remove('external-controller'),"
+        },
+        {
+          "file": "lib/manager/core_manager.dart",
+          "text": "if (prev?.externalController != next.externalController) {"
+        },
+        {
+          "file": "lib/views/config/general.dart",
+          "text": "widget: const ExternalControllerView(),"
+        },
+        {
+          "file": "lib/views/config/external_controller.dart",
+          "text": "class ExternalControllerView extends ConsumerStatefulWidget"
+        },
+        {
+          "file": "lib/views/settings_search.dart",
+          "text": "for (final panel in ['Zashboard', 'MetaCubeXD', 'Yacd'])"
+        },
+        {
+          "file": "test/common/external_controller_test.dart",
+          "text": "controller configuration overrides unsafe subscription endpoints"
+        },
+        {
+          "file": "test/core/protocol_contract_test.dart",
+          "text": "hot updates do not recreate the authenticated controller"
+        }
+      ]
+    },
+    {
+      "id": "settings-search-focus",
+      "title": "工具圆角搜索框、设置精确定位与自动淡出高亮",
+      "markers": [
+        {
+          "file": "lib/widgets/settings_focus.dart",
+          "text": "class SettingsFocusTarget extends StatefulWidget"
+        },
+        {
+          "file": "lib/widgets/list.dart",
+          "text": "return SettingsFocusTarget(child: child);"
+        },
+        {
+          "file": "lib/views/application_setting.dart",
+          "text": "body: generateListView(items.separated(const Divider(height: 0)).toList()),"
+        },
+        {
+          "file": "lib/views/settings_search.dart",
+          "text": "(context) => SettingsFocus(title: title, child: builder(context)),"
+        },
+        {
+          "file": "lib/views/tools.dart",
+          "text": "border: OutlineInputBorder(borderRadius: BorderRadius.circular(28)),"
+        },
+        {
+          "file": "test/widgets/settings_focus_test.dart",
+          "text": "search target scrolls into view and highlight fades"
+        }
+      ]
+    },
     {
       "id": "managed-mode",
       "title": "托管模式独立配置、自动重建与关闭恢复",

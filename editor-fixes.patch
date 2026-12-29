@@ -1115,6 +1115,64 @@ index 1564a72..c73919c 100644
  DelayState computeProxyDelayState({
    required String proxyName,
    required String testUrl,
+diff --git a/lib/common/dashboard_assets.dart b/lib/common/dashboard_assets.dart
+new file mode 100644
+index 0000000..2745b0a
+--- /dev/null
++++ b/lib/common/dashboard_assets.dart
+@@ -0,0 +1,52 @@
++import 'dart:io';
++
++import 'package:archive/archive_io.dart';
++import 'package:flutter/services.dart';
++import 'package:path/path.dart' as p;
++
++import 'path.dart';
++
++Future<String>? _dashboardAssetsFuture;
++
++Future<String> ensureDashboardAssets() =>
++    _dashboardAssetsFuture ??= _extractDashboardAssets().catchError((Object error) {
++      _dashboardAssetsFuture = null;
++      throw error;
++    });
++
++Future<String> _extractDashboardAssets() async {
++  final directory = p.join(await appPath.homeDirPath, 'zashboard-20261207');
++  final ready = File(p.join(directory, '.ready'));
++  if (await ready.exists() &&
++      await File(p.join(directory, 'index.html')).exists()) {
++    return directory;
++  }
++  final data = await rootBundle.load('assets/data/zash.zip');
++  final archive = ZipDecoder().decodeBytes(
++    data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
++    verify: true,
++  );
++  await Directory(directory).create(recursive: true);
++  for (final file in archive.files) {
++    final output = p.normalize(p.join(directory, file.name));
++    if (!p.isWithin(directory, output)) {
++      throw const FormatException('Invalid UI asset path');
++    }
++    if (!file.isFile) {
++      await Directory(output).create(recursive: true);
++      continue;
++    }
++    await File(output).parent.create(recursive: true);
++    final stream = OutputFileStream(output);
++    try {
++      file.writeContent(stream);
++    } finally {
++      await stream.close();
++    }
++  }
++  if (!await File(p.join(directory, 'index.html')).exists()) {
++    throw const FormatException('Missing UI entry');
++  }
++  await ready.writeAsString('20261207', flush: true);
++  return directory;
++}
 diff --git a/lib/common/dns_validator.dart b/lib/common/dns_validator.dart
 new file mode 100644
 index 0000000..29eab7e
@@ -1276,6 +1334,143 @@ index 0000000..6115fd8
 +      await file.delete();
 +    }
 +  }
++}
+diff --git a/lib/common/external_controller.dart b/lib/common/external_controller.dart
+new file mode 100644
+index 0000000..827e09f
+--- /dev/null
++++ b/lib/common/external_controller.dart
+@@ -0,0 +1,131 @@
++import 'dart:convert';
++import 'dart:math';
++
++enum ExternalPanel {
++  zashboard('Zashboard'),
++  metacubexd('MetaCubeXD'),
++  yacd('Yacd');
++
++  final String label;
++
++  const ExternalPanel(this.label);
++}
++
++class ExternalControllerSettings {
++  final int port;
++  final String secret;
++  final ExternalPanel panel;
++  final bool https;
++
++  const ExternalControllerSettings({
++    this.port = 9090,
++    required this.secret,
++    this.panel = ExternalPanel.zashboard,
++    this.https = true,
++  });
++
++  String get address => '127.0.0.1:$port';
++
++  ExternalControllerSettings copyWith({
++    int? port,
++    String? secret,
++    ExternalPanel? panel,
++    bool? https,
++  }) => ExternalControllerSettings(
++    port: port ?? this.port,
++    secret: secret ?? this.secret,
++    panel: panel ?? this.panel,
++    https: https ?? this.https,
++  );
++}
++
++String generateControllerSecret() {
++  final random = Random.secure();
++  return base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
++}
++
++String encodeExternalController(ExternalControllerSettings settings) =>
++    json.encode({
++      'port': settings.port,
++      'secret': settings.secret,
++      'panel': settings.panel.name,
++      'https': settings.https,
++    });
++
++ExternalControllerSettings decodeExternalController(String? raw) {
++  Map data = const {};
++  try {
++    final decoded = raw == null ? null : json.decode(raw);
++    if (decoded is Map) data = decoded;
++  } catch (_) {
++    data = const {};
++  }
++  final port = data['port'];
++  final secret = data['secret'];
++  return ExternalControllerSettings(
++    port: port is int && port > 0 && port <= 65535 ? port : 9090,
++    secret: secret is String && secret.trim().isNotEmpty
++        ? secret
++        : generateControllerSecret(),
++    panel: ExternalPanel.values.firstWhere(
++      (panel) => panel.name == data['panel'],
++      orElse: () => ExternalPanel.zashboard,
++    ),
++    https: data['https'] is bool ? data['https'] as bool : true,
++  );
++}
++
++Uri externalPanelUri(ExternalControllerSettings settings) {
++  final query = <String, String>{
++    'hostname': '127.0.0.1',
++    'port': '${settings.port}',
++    'secret': settings.secret,
++    'http': '1',
++  };
++  final scheme = settings.https ? 'https' : 'http';
++  return switch (settings.panel) {
++    ExternalPanel.zashboard => Uri.parse(
++      'http://${settings.address}/ui/#/setup?${Uri(queryParameters: query).query}',
++    ),
++    ExternalPanel.metacubexd => Uri.parse(
++      '$scheme://d.metacubex.one/#/setup?${Uri(queryParameters: query).query}',
++    ),
++    ExternalPanel.yacd => Uri(
++      scheme: scheme,
++      host: 'yacd.metacubex.one',
++      path: '/',
++      queryParameters: {
++        'hostname': 'http://127.0.0.1',
++        'port': '${settings.port}',
++      },
++    ),
++  };
++}
++
++void applyExternalControllerSettings(
++  Map config,
++  ExternalControllerSettings settings, {
++  required bool enabled,
++  required String uiPath,
++}) {
++  config['external-controller'] = enabled ? settings.address : '';
++  config['external-controller-tls'] = '';
++  config['external-controller-unix'] = '';
++  config['external-controller-pipe'] = '';
++  config['secret'] = settings.secret;
++  config['external-ui'] = enabled ? uiPath : '';
++  config['external-ui-url'] = '';
++  config['external-ui-name'] = '';
++  config['external-controller-cors'] = {
++    'allow-origins': [
++      'http://${settings.address}',
++      'https://d.metacubex.one',
++      'https://yacd.metacubex.one',
++      if (!settings.https) ...[
++        'http://d.metacubex.one',
++        'http://yacd.metacubex.one',
++      ],
++    ],
++    'allow-private-network': true,
++  };
 +}
 diff --git a/lib/common/favorite_proxies.dart b/lib/common/favorite_proxies.dart
 new file mode 100644
@@ -3820,10 +4015,21 @@ index 0000000..1d648d9
 +  return a.compareTo(b);
 +}
 diff --git a/lib/common/preferences.dart b/lib/common/preferences.dart
-index b68c404..dddf50e 100644
+index b68c404..8602c5e 100644
 --- a/lib/common/preferences.dart
 +++ b/lib/common/preferences.dart
-@@ -72,6 +72,27 @@ class Preferences {
+@@ -5,8 +5,10 @@ import 'package:fl_clash/models/models.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import 'constant.dart';
++import 'external_controller.dart';
+ 
+ class Preferences {
++  Future<ExternalControllerSettings>? _externalControllerFuture;
+   static Preferences? _instance;
+   Completer<SharedPreferences?> sharedPreferencesCompleter = Completer();
+ 
+@@ -72,6 +74,27 @@ class Preferences {
      }
    }
  
@@ -3851,7 +4057,7 @@ index b68c404..dddf50e 100644
    Future<Config?> getConfig() async {
      final configMap = await getConfigMap();
      if (configMap == null) {
-@@ -85,6 +106,26 @@ class Preferences {
+@@ -85,10 +108,66 @@ class Preferences {
      return preferences?.setString(configKey, json.encode(config)) ?? false;
    }
  
@@ -3876,21 +4082,106 @@ index b68c404..dddf50e 100644
 +  }
 +
    Future<void> clearPreferences() async {
++    _externalControllerFuture = null;
      final sharedPreferencesIns = await sharedPreferencesCompleter.future;
      await sharedPreferencesIns?.clear();
+   }
++
++  Future<ExternalControllerSettings> loadExternalController() =>
++      _externalControllerFuture ??= _loadExternalController().catchError((
++        Object error,
++      ) {
++        _externalControllerFuture = null;
++        throw error;
++      });
++
++  Future<ExternalControllerSettings> _loadExternalController() async {
++    final prefs = await sharedPreferencesCompleter.future;
++    if (prefs == null) throw StateError('Preferences unavailable');
++    final settings = decodeExternalController(
++      prefs.getString('external_controller'),
++    );
++    if (!await prefs.setString(
++      'external_controller',
++      encodeExternalController(settings),
++    )) {
++      throw StateError('Cannot save controller settings');
++    }
++    return settings;
++  }
++
++  Future<bool> saveExternalController(ExternalControllerSettings settings) async {
++    final prefs = await sharedPreferencesCompleter.future;
++    final saved =
++        await prefs?.setString(
++          'external_controller',
++          encodeExternalController(settings),
++        ) ??
++        false;
++    if (saved) _externalControllerFuture = Future.value(settings);
++    return saved;
++  }
+ }
+ 
+ final preferences = Preferences();
 diff --git a/lib/common/task.dart b/lib/common/task.dart
-index ea29017..175098a 100644
+index ea29017..eed372a 100644
 --- a/lib/common/task.dart
 +++ b/lib/common/task.dart
-@@ -2,6 +2,7 @@ import 'dart:async';
+@@ -2,6 +2,9 @@ import 'dart:async';
  import 'dart:convert';
  import 'dart:io';
  
 +import 'package:fl_clash/common/node_manager.dart';
++import 'package:fl_clash/common/dashboard_assets.dart';
++import 'package:fl_clash/common/external_controller.dart';
  import 'package:archive/archive_io.dart';
  import 'package:drift/drift.dart';
  import 'package:drift_flutter/drift_flutter.dart';
-@@ -524,6 +525,10 @@ Future<String> _backupTask<T>(
+@@ -85,15 +88,24 @@ Future<List<Group>> _toGroupsTask(ComputeGroupsState state) async {
+ Future<VM2<String, String>> makeRealProfileTask(
+   MakeRealProfileState data,
+ ) async {
+-  return compute<MakeRealProfileState, VM2<String, String>>(
++  final controller = await preferences.loadExternalController();
++  final uiPath =
++      data.realPatchConfig.externalController == ExternalControllerStatus.open
++      ? await ensureDashboardAssets()
++      : '';
++  return compute<
++    (MakeRealProfileState, ExternalControllerSettings, String),
++    VM2<String, String>
++  >(
+     _makeRealProfileTask,
+-    data,
++    (data, controller, uiPath),
+   );
+ }
+ 
+ Future<VM2<String, String>> _makeRealProfileTask(
+-  MakeRealProfileState data,
++  (MakeRealProfileState, ExternalControllerSettings, String) input,
+ ) async {
++  final (data, controller, uiPath) = input;
+   final rawConfig = Map.from(data.rawConfig);
+   final realPatchConfig = data.realPatchConfig;
+   final profilesPath = data.profilesPath;
+@@ -112,8 +124,12 @@ Future<VM2<String, String>> _makeRealProfileTask(
+     );
+   }
+ 
+-  rawConfig['external-controller'] = realPatchConfig.externalController.value;
+-  rawConfig['external-ui'] = '';
++  applyExternalControllerSettings(
++    rawConfig,
++    controller,
++    enabled: realPatchConfig.externalController == ExternalControllerStatus.open,
++    uiPath: uiPath,
++  );
+   rawConfig['interface-name'] = '';
+   rawConfig['external-ui-url'] = '';
+   rawConfig['tcp-concurrent'] = realPatchConfig.tcpConcurrent;
+@@ -524,6 +540,10 @@ Future<String> _backupTask<T>(
        },
      );
    }
@@ -3901,7 +4192,7 @@ index ea29017..175098a 100644
    encoder.close();
    await tempConfigFile.safeDelete();
    await tempDBFile.safeDelete();
-@@ -558,9 +563,9 @@ Future<MigrationData> _restoreTask(RootIsolateToken token) async {
+@@ -558,9 +578,9 @@ Future<MigrationData> _restoreTask(RootIsolateToken token) async {
    if (!await restoreConfigFile.exists()) {
      throw currentAppLocalizations.invalidBackupFile;
    }
@@ -4217,6 +4508,19 @@ index 9e075e1..21a2f41 100644
 +
    Future<Delay> getDelay(String url, String proxyName) async {
      return _interface.asyncTestDelay(url, proxyName);
+   }
+diff --git a/lib/core/interface.dart b/lib/core/interface.dart
+index e14d6ba..722a0fc 100644
+--- a/lib/core/interface.dart
++++ b/lib/core/interface.dart
+@@ -144,7 +144,7 @@ abstract class CoreHandlerInterface with CoreInterface {
+   Future<String> updateConfig(UpdateParams updateParams) async {
+     return await _invokeMethod<String>(
+           method: CoreMethod.updateConfig,
+-          arguments: updateParams.toJson(),
++          arguments: updateParams.toJson()..remove('external-controller'),
+         ) ??
+         '';
    }
 diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
 index 28a2c57..2ae5623 100644
@@ -4545,6 +4849,24 @@ index 240239d..da86e3a 100644
      service?.removeListener(this);
      super.dispose();
    }
+diff --git a/lib/manager/core_manager.dart b/lib/manager/core_manager.dart
+index 1879f76..eca0689 100644
+--- a/lib/manager/core_manager.dart
++++ b/lib/manager/core_manager.dart
+@@ -43,7 +43,12 @@ class _CoreContainerState extends ConsumerState<CoreManager>
+     });
+     ref.listenManual(updateParamsProvider, (prev, next) {
+       if (prev != next) {
+-        ref.read(setupActionProvider.notifier).updateConfigDebounce();
++        final setup = ref.read(setupActionProvider.notifier);
++        if (prev?.externalController != next.externalController) {
++          setup.applyProfileDebounce(force: true);
++        } else {
++          setup.updateConfigDebounce();
++        }
+       }
+     });
+     ref.listenManual(appSettingProvider.select((state) => state.openLogs), (
 diff --git a/lib/models/common.dart b/lib/models/common.dart
 index 04cef96..8758278 100644
 --- a/lib/models/common.dart
@@ -6465,7 +6787,7 @@ index 8851eaa..c68e4b3 100644
        actions: _buildActions(context, enable: accessControl.enable),
        body: DisabledMask(
 diff --git a/lib/views/application_setting.dart b/lib/views/application_setting.dart
-index 2b30302..1f853bc 100644
+index 2b30302..dece701 100644
 --- a/lib/views/application_setting.dart
 +++ b/lib/views/application_setting.dart
 @@ -1,5 +1,7 @@
@@ -6544,6 +6866,24 @@ index 2b30302..1f853bc 100644
        const AnimateTabItem(),
        const OpenLogsItem(),
        const CloseConnectionsItem(),
+@@ -268,16 +322,7 @@ class ApplicationSettingView extends StatelessWidget {
+     ];
+     return BaseScaffold(
+       title: context.appLocalizations.application,
+-      body: ListView.separated(
+-        itemBuilder: (_, index) {
+-          final item = items[index];
+-          return item;
+-        },
+-        separatorBuilder: (_, _) {
+-          return const Divider(height: 0);
+-        },
+-        itemCount: items.length,
+-      ),
++      body: generateListView(items.separated(const Divider(height: 0)).toList()),
+     );
+   }
+ }
 diff --git a/lib/views/backup_and_restore.dart b/lib/views/backup_and_restore.dart
 index 623e8fe..9e3161e 100644
 --- a/lib/views/backup_and_restore.dart
@@ -7327,6 +7667,388 @@ index ce8ceb4..981b002 100644
    DnsOptions(),
    FallbackFilterOptions(),
  ];
+diff --git a/lib/views/config/external_controller.dart b/lib/views/config/external_controller.dart
+new file mode 100644
+index 0000000..75c5148
+--- /dev/null
++++ b/lib/views/config/external_controller.dart
+@@ -0,0 +1,321 @@
++import 'dart:io';
++
++import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/common/external_controller.dart';
++import 'package:fl_clash/enum/enum.dart';
++import 'package:fl_clash/providers/providers.dart';
++import 'package:fl_clash/state.dart';
++import 'package:fl_clash/widgets/widgets.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:url_launcher/url_launcher.dart';
++
++class ExternalControllerView extends ConsumerStatefulWidget {
++  const ExternalControllerView({super.key});
++
++  @override
++  ConsumerState<ExternalControllerView> createState() =>
++      _ExternalControllerViewState();
++}
++
++class _ExternalControllerViewState extends ConsumerState<ExternalControllerView> {
++  final _formKey = GlobalKey<FormState>();
++  final _port = TextEditingController();
++  final _secret = TextEditingController();
++  ExternalControllerSettings? _settings;
++  bool _busy = false;
++  bool _failed = false;
++  bool _visible = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _load();
++  }
++
++  Future<void> _load() async {
++    setState(() => _failed = false);
++    try {
++      final settings = await preferences.loadExternalController();
++      if (!mounted) return;
++      _port.text = '${settings.port}';
++      _secret.text = settings.secret;
++      setState(() => _settings = settings);
++    } catch (_) {
++      if (mounted) setState(() => _failed = true);
++    }
++  }
++
++  @override
++  void dispose() {
++    _port.dispose();
++    _secret.dispose();
++    super.dispose();
++  }
++
++  Future<void> _run(Future<void> Function() action) async {
++    if (_busy) return;
++    setState(() => _busy = true);
++    try {
++      await action();
++    } catch (_) {
++      if (mounted) {
++        context.showNotifier(context.appLocalizations.unknownNetworkError);
++      }
++    } finally {
++      if (mounted) setState(() => _busy = false);
++    }
++  }
++
++  Future<ExternalControllerSettings?> _save({ExternalPanel? panel}) async {
++    if (_formKey.currentState?.validate() != true) return null;
++    final settings = _settings!.copyWith(
++      port: int.parse(_port.text),
++      secret: _secret.text,
++      panel: panel,
++    );
++    final patch = ref.read(patchClashConfigProvider);
++    final ports = [
++      patch.mixedPort,
++      patch.port,
++      patch.socksPort,
++      patch.redirPort,
++      patch.tproxyPort,
++    ];
++    if (ports.contains(settings.port)) {
++      context.showNotifier(context.appLocalizations.portConflictTip);
++      return null;
++    }
++    if (!await preferences.saveExternalController(settings)) {
++      throw StateError('Cannot save controller settings');
++    }
++    if (!mounted) return null;
++    setState(() => _settings = settings);
++    await ref.read(setupActionProvider.notifier).applyProfile(force: true);
++    return settings;
++  }
++
++  Future<void> _open(ExternalPanel panel) async {
++    final l = context.appLocalizations;
++    if (panel != ExternalPanel.zashboard) {
++      final confirmed = await globalState.showMessage(
++        title: l.externalLink,
++        message: TextSpan(
++          text: panel == ExternalPanel.metacubexd
++              ? 'MetaCubeXD · d.metacubex.one'
++              : 'Yacd · yacd.metacubex.one',
++        ),
++        confirmText: l.go,
++      );
++      if (confirmed != true || !mounted) return;
++    }
++    final settings = await _save(panel: panel);
++    if (settings == null || !mounted) return;
++    if (ref.read(patchClashConfigProvider).externalController !=
++        ExternalControllerStatus.open) {
++      return;
++    }
++    final client = HttpClient()
++      ..connectionTimeout = const Duration(seconds: 3);
++    try {
++      final request = await client
++          .getUrl(
++            Uri(
++              scheme: 'http',
++              host: '127.0.0.1',
++              port: settings.port,
++              path: '/version',
++            ),
++          )
++          .timeout(const Duration(seconds: 3));
++      request.followRedirects = false;
++      request.headers.set(
++        HttpHeaders.authorizationHeader,
++        'Bearer ${settings.secret}',
++      );
++      final response = await request.close().timeout(
++        const Duration(seconds: 3),
++      );
++      await response.drain<void>().timeout(const Duration(seconds: 3));
++      if (response.statusCode != HttpStatus.ok) {
++        throw StateError('Controller unavailable');
++      }
++    } finally {
++      client.close(force: true);
++    }
++    if (!mounted) return;
++    if (!await launchUrl(
++      externalPanelUri(settings),
++      mode: LaunchMode.externalApplication,
++    )) {
++      throw StateError('Browser unavailable');
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final l = context.appLocalizations;
++    final enabled = ref.watch(
++      patchClashConfigProvider.select(
++        (state) => state.externalController == ExternalControllerStatus.open,
++      ),
++    );
++    final connected = ref.watch(coreStatusProvider) == CoreStatus.connected;
++    final settings = _settings;
++    return BaseScaffold(
++      title: l.externalController,
++      body: settings == null
++          ? Center(
++              child: _failed
++                  ? TextButton.icon(
++                      onPressed: _load,
++                      icon: const Icon(Icons.refresh),
++                      label: Text(l.update),
++                    )
++                  : const CircularProgressIndicator(),
++            )
++          : AbsorbPointer(
++              absorbing: _busy,
++              child: Form(
++                key: _formKey,
++                child: generateListView(
++                  [
++                    ListItem.toggle(
++                      leading: const Icon(Icons.api_outlined),
++                      title: Text(l.externalController),
++                      subtitle: Text(l.externalControllerDesc),
++                      value: enabled,
++                      onChanged: (value) {
++                        ref.read(patchClashConfigProvider.notifier).update(
++                          (state) => state.copyWith(
++                            externalController: value
++                                ? ExternalControllerStatus.open
++                                : ExternalControllerStatus.close,
++                          ),
++                        );
++                      },
++                    ),
++                    Padding(
++                      padding: const EdgeInsets.all(16),
++                      child: Column(
++                        spacing: 16,
++                        children: [
++                          TextFormField(
++                            controller: _port,
++                            readOnly: _busy,
++                            keyboardType: TextInputType.number,
++                            inputFormatters: [
++                              FilteringTextInputFormatter.digitsOnly,
++                              LengthLimitingTextInputFormatter(5),
++                            ],
++                            decoration: InputDecoration(
++                              labelText: l.port,
++                              prefixText: '127.0.0.1:',
++                              border: const OutlineInputBorder(),
++                            ),
++                            validator: (value) {
++                              final port = int.tryParse(value ?? '');
++                              return port != null && port > 0 && port <= 65535
++                                  ? null
++                                  : l.invalidFormat;
++                            },
++                          ),
++                          TextFormField(
++                            controller: _secret,
++                            readOnly: _busy,
++                            obscureText: !_visible,
++                            enableSuggestions: false,
++                            autocorrect: false,
++                            inputFormatters: TextInputLimits.limit(128),
++                            decoration: InputDecoration(
++                              labelText: l.password,
++                              border: const OutlineInputBorder(),
++                              suffixIcon: IconButton(
++                                tooltip: '${l.show} · ${l.password}',
++                                onPressed: () =>
++                                    setState(() => _visible = !_visible),
++                                icon: Icon(
++                                  _visible
++                                      ? Icons.visibility_off
++                                      : Icons.visibility,
++                                ),
++                              ),
++                            ),
++                            validator: (value) => value != null &&
++                                    RegExp(r'^[\x21-\x7e]{1,128}$').hasMatch(value)
++                                ? null
++                                : l.invalidFormat,
++                          ),
++                          Wrap(
++                            spacing: 8,
++                            runSpacing: 8,
++                            children: [
++                              OutlinedButton.icon(
++                                onPressed: () =>
++                                    _secret.text = generateControllerSecret(),
++                                icon: const Icon(Icons.refresh),
++                                label: Text(l.reset),
++                              ),
++                              OutlinedButton.icon(
++                                onPressed: () => _run(() async {
++                                  await Clipboard.setData(
++                                    ClipboardData(text: _secret.text),
++                                  );
++                                  if (mounted) {
++                                    context.showNotifier(l.copySuccess);
++                                  }
++                                }),
++                                icon: const Icon(Icons.copy),
++                                label: Text(l.copy),
++                              ),
++                              FilledButton.icon(
++                                onPressed: () => _run(() async {
++                                  await _save();
++                                }),
++                                icon: const Icon(Icons.save_outlined),
++                                label: Text(l.save),
++                              ),
++                            ],
++                          ),
++                        ],
++                      ),
++                    ),
++                    if (_busy) const LinearProgressIndicator(),
++                    ListHeader(title: l.externalLink),
++                    for (final panel in ExternalPanel.values)
++                      ListItem(
++                        leading: Icon(
++                          panel == settings.panel
++                              ? Icons.check_circle_outline
++                              : Icons.dashboard_outlined,
++                        ),
++                        title: Text(panel.label),
++                        subtitle: Text(switch (panel) {
++                          ExternalPanel.zashboard =>
++                            'http://${settings.address}/ui/',
++                          ExternalPanel.metacubexd => 'd.metacubex.one',
++                          ExternalPanel.yacd =>
++                            'yacd.metacubex.one · ${l.password}: ${l.copy}',
++                        }),
++                        trailing: const Icon(Icons.open_in_new),
++                        onTap: enabled && connected
++                            ? () => _run(() => _open(panel))
++                            : null,
++                      ),
++                    ListItem.toggle(
++                      leading: const Icon(Icons.https_outlined),
++                      title: const Text('HTTPS'),
++                      subtitle: const Text('MetaCubeXD / Yacd'),
++                      value: settings.https,
++                      onChanged: (value) => setState(
++                        () => _settings = settings.copyWith(https: value),
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++    );
++  }
++}
+diff --git a/lib/views/config/general.dart b/lib/views/config/general.dart
+index 44f61e1..ddc148a 100644
+--- a/lib/views/config/general.dart
++++ b/lib/views/config/general.dart
+@@ -3,6 +3,7 @@ import 'package:fl_clash/enum/enum.dart';
+ import 'package:fl_clash/models/models.dart';
+ import 'package:fl_clash/providers/providers.dart';
+ import 'package:fl_clash/state.dart';
++import 'package:fl_clash/views/config/external_controller.dart';
+ import 'package:fl_clash/widgets/widgets.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -581,22 +582,29 @@ class ExternalControllerItem extends ConsumerWidget {
+         (state) => state.externalController == ExternalControllerStatus.open,
+       ),
+     );
+-    return ListItem.toggle(
++    return ListItem.open(
+       leading: const Icon(Icons.api_outlined),
+       title: Text(appLocalizations.externalController),
+       subtitle: Text(appLocalizations.externalControllerDesc),
+-      value: hasExternalController,
+-      onChanged: (bool value) async {
+-        ref
+-            .read(patchClashConfigProvider.notifier)
+-            .update(
+-              (state) => state.copyWith(
+-                externalController: value
+-                    ? ExternalControllerStatus.open
+-                    : ExternalControllerStatus.close,
+-              ),
+-            );
+-      },
++      widget: const ExternalControllerView(),
++      trailing: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Switch(
++            value: hasExternalController,
++            onChanged: (value) {
++              ref.read(patchClashConfigProvider.notifier).update(
++                (state) => state.copyWith(
++                  externalController: value
++                      ? ExternalControllerStatus.open
++                      : ExternalControllerStatus.close,
++                ),
++              );
++            },
++          ),
++          const Icon(Icons.chevron_right),
++        ],
++      ),
+     );
+   }
+ }
 diff --git a/lib/views/config/scripts.dart b/lib/views/config/scripts.dart
 index 529e20c..5642962 100644
 --- a/lib/views/config/scripts.dart
@@ -7351,6 +8073,95 @@ index 529e20c..5642962 100644
          title: title,
          supportRemoteDownload: true,
          onSave: (context, title, content) {
+diff --git a/lib/views/dashboard/dashboard.dart b/lib/views/dashboard/dashboard.dart
+index 28b6706..f5b136b 100644
+--- a/lib/views/dashboard/dashboard.dart
++++ b/lib/views/dashboard/dashboard.dart
+@@ -5,10 +5,13 @@ import 'package:fl_clash/common/common.dart';
+ import 'package:fl_clash/core/core.dart';
+ import 'package:fl_clash/enum/enum.dart';
+ import 'package:fl_clash/providers/providers.dart';
++import 'package:fl_clash/views/config/config.dart';
++import 'package:fl_clash/views/config/external_controller.dart';
+ import 'package:fl_clash/widgets/widgets.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
++import 'widgets/config_shortcuts.dart';
+ import 'widgets/core_status_button.dart';
+ import 'widgets/start_button.dart';
+ 
+@@ -58,6 +61,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+             return child!;
+           },
+           child: IconButton(
++            tooltip: context.appLocalizations.add,
+             onPressed: () {
+               _showAddWidgetsModal();
+             },
+@@ -68,11 +72,13 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+         child: isEdit
+             ? IconButton(
+                 key: const ValueKey(true),
++                tooltip: context.appLocalizations.save,
+                 icon: const Icon(Icons.save, key: ValueKey('save-icon')),
+                 onPressed: _handleSaveAndExit,
+               )
+             : IconButton(
+                 key: const ValueKey(false),
++                tooltip: context.appLocalizations.layout,
+                 icon: const Icon(Icons.edit, key: ValueKey('edit-icon')),
+                 onPressed: _handleEnterEdit,
+               ),
+@@ -181,6 +187,9 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+           .map((item) => item.widget),
+     ];
+     WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted) {
++        return;
++      }
+       _addedWidgetsNotifier.value = DashboardWidget.values
+           .where(
+             (item) =>
+@@ -209,7 +218,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+                       max(4 * ((constraints.maxWidth / 280).ceil()), 8),
+                       _maxCrossAxisCount,
+                     );
+-                    return isEdit
++                    final grid = isEdit
+                         ? BackLayerScope(
+                             onBack: _handleExitEdit,
+                             child: SuperGrid(
+@@ -229,6 +238,29 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+                             mainAxisSpacing: spacing,
+                             children: children,
+                           );
++                    return Column(
++                      crossAxisAlignment: CrossAxisAlignment.stretch,
++                      children: [
++                        if (!isEdit) ...[
++                          DashboardConfigShortcuts(
++                            onProfiles: () => ref
++                                .read(currentPageLabelProvider.notifier)
++                                .toPage(PageLabel.profiles),
++                            onConfig: () => BaseNavigator.push(
++                              context,
++                              const ConfigView(),
++                            ),
++                            onController: () => BaseNavigator.push(
++                              context,
++                              const ExternalControllerView(),
++                            ),
++                            onLayout: _handleEnterEdit,
++                          ),
++                          SizedBox(height: spacing),
++                        ],
++                        grid,
++                      ],
++                    );
+                   },
+                 ),
+               ),
 diff --git a/lib/views/dashboard/widgets/add_profile.dart b/lib/views/dashboard/widgets/add_profile.dart
 new file mode 100644
 index 0000000..ef677f8
@@ -7495,12 +8306,67 @@ index 0000000..ef677f8
 +    );
 +  }
 +}
+diff --git a/lib/views/dashboard/widgets/config_shortcuts.dart b/lib/views/dashboard/widgets/config_shortcuts.dart
+new file mode 100644
+index 0000000..b528a6c
+--- /dev/null
++++ b/lib/views/dashboard/widgets/config_shortcuts.dart
+@@ -0,0 +1,49 @@
++import 'package:fl_clash/common/common.dart';
++import 'package:flutter/material.dart';
++
++class DashboardConfigShortcuts extends StatelessWidget {
++  final VoidCallback onProfiles;
++  final VoidCallback onConfig;
++  final VoidCallback onController;
++  final VoidCallback onLayout;
++
++  const DashboardConfigShortcuts({
++    super.key,
++    required this.onProfiles,
++    required this.onConfig,
++    required this.onController,
++    required this.onLayout,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    final l = context.appLocalizations;
++    final shortcuts = [
++      (l.profiles, Icons.folder_outlined, onProfiles),
++      (l.basicConfig, Icons.tune, onConfig),
++      (l.externalController, Icons.dashboard_outlined, onController),
++      (l.layout, Icons.grid_view, onLayout),
++    ];
++    return Wrap(
++      spacing: 8,
++      runSpacing: 8,
++      children: [
++        for (final (label, icon, onPressed) in shortcuts)
++          FilledButton.tonalIcon(
++            onPressed: onPressed,
++            style: FilledButton.styleFrom(
++              minimumSize: const Size(48, 48),
++              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
++              backgroundColor: context.colorScheme.surfaceContainerHigh,
++              foregroundColor: context.colorScheme.onSurfaceVariant,
++              shape: RoundedRectangleBorder(
++                borderRadius: BorderRadius.circular(18),
++              ),
++            ),
++            icon: Icon(icon, size: 20),
++            label: Text(label),
++          ),
++      ],
++    );
++  }
++}
 diff --git a/lib/views/dashboard/widgets/current_profile.dart b/lib/views/dashboard/widgets/current_profile.dart
 new file mode 100644
-index 0000000..26fcc33
+index 0000000..a110a94
 --- /dev/null
 +++ b/lib/views/dashboard/widgets/current_profile.dart
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,120 @@
 +import 'package:fl_clash/common/common.dart';
 +import 'package:fl_clash/enum/enum.dart';
 +import 'package:fl_clash/providers/providers.dart';
@@ -7538,39 +8404,82 @@ index 0000000..26fcc33
 +    return SizedBox(
 +      height: getWidgetHeight(1),
 +      child: CommonCard(
-+        info: Info(
-+          label: appLocalizations.currentProfile,
-+          iconData: Icons.article_outlined,
-+        ),
++        radius: 22,
 +        onPressed: () {
 +          globalState.container
 +              .read(currentPageLabelProvider.notifier)
 +              .toPage(group == null ? PageLabel.profiles : PageLabel.proxies);
 +        },
-+        child: Container(
-+          padding: baseInfoEdgeInsets.copyWith(top: 0),
-+          child: Column(
-+            mainAxisSize: MainAxisSize.max,
-+            mainAxisAlignment: MainAxisAlignment.end,
-+            crossAxisAlignment: CrossAxisAlignment.start,
++        child: Padding(
++          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
++          child: Row(
 +            children: [
-+              TooltipText(
-+                text: Text(
-+                  title,
-+                  style: context.textTheme.titleMedium,
-+                  maxLines: 1,
-+                  overflow: TextOverflow.ellipsis,
++              Container(
++                width: 44,
++                height: 44,
++                decoration: BoxDecoration(
++                  color: context.colorScheme.primaryContainer,
++                  borderRadius: BorderRadius.circular(14),
++                ),
++                child: Icon(
++                  Icons.description_outlined,
++                  color: context.colorScheme.onPrimaryContainer,
 +                ),
 +              ),
-+              if (subtitle != null)
-+                TooltipText(
-+                  text: Text(
-+                    subtitle,
-+                    style: context.textTheme.bodyMedium?.toLight,
-+                    maxLines: 1,
-+                    overflow: TextOverflow.ellipsis,
-+                  ),
++              const SizedBox(width: 12),
++              Expanded(
++                child: Column(
++                  mainAxisAlignment: MainAxisAlignment.center,
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Flexible(
++                      child: Text(
++                        appLocalizations.currentProfile,
++                        style: context.textTheme.labelSmall?.copyWith(
++                          color: context.colorScheme.primary,
++                        ),
++                        maxLines: 1,
++                        overflow: TextOverflow.ellipsis,
++                      ),
++                    ),
++                    Flexible(
++                      flex: 2,
++                      child: TooltipText(
++                        text: Text(
++                          title,
++                          style: context.textTheme.titleMedium?.toSoftBold,
++                          maxLines: 1,
++                          overflow: TextOverflow.ellipsis,
++                        ),
++                      ),
++                    ),
++                    if (subtitle != null)
++                      Flexible(
++                        child: TooltipText(
++                          text: Text(
++                            subtitle,
++                            style: context.textTheme.bodySmall?.copyWith(
++                              color: context.colorScheme.onSurfaceVariant,
++                            ),
++                            maxLines: 1,
++                            overflow: TextOverflow.ellipsis,
++                          ),
++                        ),
++                      ),
++                  ],
 +                ),
++              ),
++              const SizedBox(width: 8),
++              IconButton(
++                tooltip: appLocalizations.profiles,
++                onPressed: () => ref
++                    .read(currentPageLabelProvider.notifier)
++                    .toPage(PageLabel.profiles),
++                icon: Icon(
++                  Icons.folder_outlined,
++                  color: context.colorScheme.primary,
++                ),
++              ),
 +            ],
 +          ),
 +        ),
@@ -10368,10 +11277,10 @@ index 66ddb58..e01e298 100644
  
 diff --git a/lib/views/settings_search.dart b/lib/views/settings_search.dart
 new file mode 100644
-index 0000000..c61401d
+index 0000000..a431b77
 --- /dev/null
 +++ b/lib/views/settings_search.dart
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,231 @@
 +import 'package:fl_clash/common/common.dart';
 +import 'package:fl_clash/common/pinyin.dart';
 +import 'package:fl_clash/l10n/l10n.dart';
@@ -10380,11 +11289,13 @@ index 0000000..c61401d
 +import 'package:fl_clash/views/backup_and_restore.dart';
 +import 'package:fl_clash/views/config/advanced.dart';
 +import 'package:fl_clash/views/config/config.dart';
++import 'package:fl_clash/views/config/external_controller.dart';
 +import 'package:fl_clash/views/config/on_demand.dart';
 +import 'package:fl_clash/views/config/rules.dart';
 +import 'package:fl_clash/views/config/scripts.dart';
 +import 'package:fl_clash/views/hotkey.dart';
 +import 'package:fl_clash/views/theme.dart';
++import 'package:fl_clash/widgets/settings_focus.dart';
 +import 'package:flutter/widgets.dart';
 +
 +class SettingsSearchEntry {
@@ -10455,14 +11366,26 @@ index 0000000..c61401d
 +  Widget dnsPage(BuildContext _) => const DnsSettingView();
 +  Widget applicationPage(BuildContext _) => const ApplicationSettingView();
 +
++  SettingsSearchEntry item(
++    String title,
++    String? description,
++    String path,
++    Widget Function(BuildContext context) builder,
++  ) => page(
++    title,
++    description,
++    path,
++    (context) => SettingsFocus(title: title, child: builder(context)),
++  );
++
 +  SettingsSearchEntry basicItem(String title, [String? description]) =>
-+      page(title, description, basic, basicPage);
++      item(title, description, basic, basicPage);
 +  SettingsSearchEntry networkItem(String title, [String? description]) =>
-+      page(title, description, networkPath, networkPage);
++      item(title, description, networkPath, networkPage);
 +  SettingsSearchEntry dnsItem(String title, [String? description]) =>
-+      page(title, description, dnsPath, dnsPage);
++      item(title, description, dnsPath, dnsPage);
 +  SettingsSearchEntry applicationItem(String title, [String? description]) =>
-+      page(title, description, application, applicationPage);
++      item(title, description, application, applicationPage);
 +
 +  return [
 +    page(l.theme, l.themeDesc, tools, (_) => const ThemeView()),
@@ -10514,7 +11437,22 @@ index 0000000..c61401d
 +    basicItem(l.findProcessMode, l.findProcessModeDesc),
 +    basicItem(l.tcpConcurrent, l.tcpConcurrentDesc),
 +    basicItem(l.geodataLoader, l.geodataLoaderDesc),
-+    basicItem(l.externalController, l.externalControllerDesc),
++    page(
++      l.externalController,
++      l.externalControllerDesc,
++      basic,
++      (_) => const ExternalControllerView(),
++    ),
++    for (final panel in ['Zashboard', 'MetaCubeXD', 'Yacd'])
++      page(
++        panel,
++        l.externalControllerDesc,
++        '$basic › ${l.externalController}',
++        (_) => SettingsFocus(
++          title: panel,
++          child: const ExternalControllerView(),
++        ),
++      ),
 +    if (system.isAndroid) ...[
 +      networkItem('VPN', l.vpnEnableDesc),
 +      networkItem(l.systemProxy, l.systemProxyDesc),
@@ -10575,7 +11513,7 @@ index 0000000..c61401d
 +  ];
 +}
 diff --git a/lib/views/tools.dart b/lib/views/tools.dart
-index 502ba02..9b427fc 100644
+index 502ba02..7ab3eec 100644
 --- a/lib/views/tools.dart
 +++ b/lib/views/tools.dart
 @@ -11,6 +11,7 @@ import 'package:fl_clash/views/application_setting.dart';
@@ -10586,7 +11524,7 @@ index 502ba02..9b427fc 100644
  import 'package:fl_clash/widgets/widgets.dart';
  import 'package:flutter/material.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
-@@ -29,6 +30,94 @@ class ToolsView extends ConsumerStatefulWidget {
+@@ -29,6 +30,110 @@ class ToolsView extends ConsumerStatefulWidget {
  }
  
  class _ToolViewState extends ConsumerState<ToolsView> {
@@ -10610,12 +11548,27 @@ index 502ba02..9b427fc 100644
 +        decoration: InputDecoration(
 +          prefixIcon: const Icon(Icons.search),
 +          hintText: appLocalizations.search,
-+          border: const OutlineInputBorder(),
++          border: OutlineInputBorder(borderRadius: BorderRadius.circular(28)),
++          enabledBorder: OutlineInputBorder(
++            borderRadius: BorderRadius.circular(28),
++            borderSide: BorderSide(color: context.colorScheme.outlineVariant),
++          ),
++          focusedBorder: OutlineInputBorder(
++            borderRadius: BorderRadius.circular(28),
++            borderSide: BorderSide(color: context.colorScheme.primary, width: 2),
++          ),
++          filled: true,
++          fillColor: context.colorScheme.surfaceContainerLow,
++          contentPadding: const EdgeInsets.symmetric(
++            horizontal: 20,
++            vertical: 14,
++          ),
 +          isDense: true,
 +          suffixIcon: _query.isEmpty
 +              ? null
 +              : IconButton(
 +                  icon: const Icon(Icons.clear),
++                  tooltip: MaterialLocalizations.of(context).deleteButtonTooltip,
 +                  onPressed: () {
 +                    _searchController.clear();
 +                    setState(() {
@@ -10671,6 +11624,7 @@ index 502ba02..9b427fc 100644
 +          ),
 +          trailing: const Icon(Icons.chevron_right),
 +          onTap: () {
++            FocusScope.of(context).unfocus();
 +            BaseNavigator.push(context, entry.pageBuilder(context));
 +          },
 +        );
@@ -10681,7 +11635,7 @@ index 502ba02..9b427fc 100644
    Widget _buildNavigationMenuItem(NavigationItem navigationItem) {
      return ListItem.open(
        leading: navigationItem.icon,
-@@ -110,11 +199,20 @@ class _ToolViewState extends ConsumerState<ToolsView> {
+@@ -110,11 +215,20 @@ class _ToolViewState extends ConsumerState<ToolsView> {
      ];
      return CommonScaffold(
        title: context.appLocalizations.tools,
@@ -10707,7 +11661,7 @@ index 502ba02..9b427fc 100644
        ),
      );
    }
-@@ -269,19 +367,16 @@ class _SettingItem extends StatelessWidget {
+@@ -269,19 +383,16 @@ class _SettingItem extends StatelessWidget {
    }
  }
  
@@ -10787,6 +11741,60 @@ index a79919f..fe9bcee 100644
      );
  
      final value = await globalState.showCommonDialog<MapEntry<String, String>>(
+diff --git a/lib/widgets/list.dart b/lib/widgets/list.dart
+index 4096b56..8f36e52 100644
+--- a/lib/widgets/list.dart
++++ b/lib/widgets/list.dart
+@@ -11,6 +11,7 @@ import 'card.dart';
+ import 'input.dart';
+ import 'open_container.dart';
+ import 'scaffold.dart';
++import 'settings_focus.dart';
+ import 'sheet.dart';
+ 
+ sealed class _ListItemAction {
+@@ -349,6 +350,16 @@ class ListItem<T> extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) {
++    final target = SettingsFocus.maybeOf(context);
++    final label = title;
++    final child = _buildContent(context);
++    if (target != null && label is Text && label.data == target.title) {
++      return SettingsFocusTarget(child: child);
++    }
++    return child;
++  }
++
++  Widget _buildContent(BuildContext context) {
+     switch (_action) {
+       case final _OpenAction openDelegate:
+         final child = openDelegate.widget;
+@@ -625,10 +636,20 @@ List<Widget> generateInfoSection({
+ }
+ 
+ Widget generateListView(List<Widget> items) {
+-  return ListView.builder(
+-    itemCount: items.length,
+-    itemBuilder: (_, index) => items[index],
+-    padding: const EdgeInsets.only(bottom: 16),
++  return Builder(
++    builder: (context) {
++      if (SettingsFocus.maybeOf(context) != null) {
++        return SingleChildScrollView(
++          padding: const EdgeInsets.only(bottom: 16),
++          child: Column(children: items),
++        );
++      }
++      return ListView.builder(
++        itemCount: items.length,
++        itemBuilder: (_, index) => items[index],
++        padding: const EdgeInsets.only(bottom: 16),
++      );
++    },
+   );
+ }
+ 
 diff --git a/lib/widgets/scaffold.dart b/lib/widgets/scaffold.dart
 index a10c590..a94ea38 100644
 --- a/lib/widgets/scaffold.dart
@@ -10801,6 +11809,112 @@ index a10c590..a94ea38 100644
        child: Stack(
          alignment: Alignment.bottomCenter,
          children: [
+diff --git a/lib/widgets/settings_focus.dart b/lib/widgets/settings_focus.dart
+new file mode 100644
+index 0000000..8ac39da
+--- /dev/null
++++ b/lib/widgets/settings_focus.dart
+@@ -0,0 +1,100 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++
++class SettingsFocus extends InheritedWidget {
++  final String title;
++
++  const SettingsFocus({
++    super.key,
++    required this.title,
++    required super.child,
++  });
++
++  static SettingsFocus? maybeOf(BuildContext context) =>
++      context.dependOnInheritedWidgetOfExactType<SettingsFocus>();
++
++  @override
++  bool updateShouldNotify(SettingsFocus oldWidget) => title != oldWidget.title;
++}
++
++class SettingsFocusTarget extends StatefulWidget {
++  final Widget child;
++
++  const SettingsFocusTarget({super.key, required this.child});
++
++  @override
++  State<SettingsFocusTarget> createState() => _SettingsFocusTargetState();
++}
++
++class _SettingsFocusTargetState extends State<SettingsFocusTarget> {
++  Animation<double>? _routeAnimation;
++  Timer? _timer;
++  bool _scheduled = false;
++  bool _highlighted = false;
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    if (_scheduled) return;
++    _scheduled = true;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted) return;
++      final animation = ModalRoute.of(context)?.animation;
++      if (animation != null && animation.status != AnimationStatus.completed) {
++        _routeAnimation = animation;
++        animation.addStatusListener(_onRouteStatus);
++      } else {
++        _reveal();
++      }
++    });
++  }
++
++  void _onRouteStatus(AnimationStatus status) {
++    if (status != AnimationStatus.completed) return;
++    _routeAnimation?.removeStatusListener(_onRouteStatus);
++    _routeAnimation = null;
++    _reveal();
++  }
++
++  Future<void> _reveal() async {
++    if (!mounted) return;
++    final reduceMotion = MediaQuery.disableAnimationsOf(context);
++    await Scrollable.ensureVisible(
++      context,
++      alignment: 0.35,
++      duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 300),
++      curve: Curves.easeOutCubic,
++    );
++    if (!mounted) return;
++    setState(() => _highlighted = true);
++    _timer = Timer(const Duration(seconds: 2), () {
++      if (mounted) setState(() => _highlighted = false);
++    });
++  }
++
++  @override
++  void dispose() {
++    _routeAnimation?.removeStatusListener(_onRouteStatus);
++    _timer?.cancel();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final primary = Theme.of(context).colorScheme.primary;
++    return AnimatedContainer(
++      duration: MediaQuery.disableAnimationsOf(context)
++          ? Duration.zero
++          : const Duration(milliseconds: 350),
++      foregroundDecoration: BoxDecoration(
++        color: primary.withValues(alpha: _highlighted ? 0.14 : 0),
++        borderRadius: BorderRadius.circular(16),
++        border: Border.all(
++          color: primary.withValues(alpha: _highlighted ? 0.5 : 0),
++        ),
++      ),
++      child: widget.child,
++    );
++  }
++}
 diff --git a/lib/widgets/slide_pages.dart b/lib/widgets/slide_pages.dart
 new file mode 100644
 index 0000000..571c870
@@ -11445,6 +12559,125 @@ index 0000000..11edc02
 +    expect(await draft.load('k', 'a'), isNull);
 +    await File('${dir.path}/bad.json').writeAsString('not json');
 +    expect(await draft.load('bad', 'a'), isNull);
++  });
++}
+diff --git a/test/common/external_controller_test.dart b/test/common/external_controller_test.dart
+new file mode 100644
+index 0000000..678aa99
+--- /dev/null
++++ b/test/common/external_controller_test.dart
+@@ -0,0 +1,113 @@
++import 'dart:io';
++
++import 'package:archive/archive_io.dart';
++import 'package:fl_clash/common/external_controller.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  group('external controller settings', () {
++    test('round trips the controller settings and panel choice', () {
++      const settings = ExternalControllerSettings(
++        port: 9191,
++        secret: 'test-only-secret',
++        panel: ExternalPanel.yacd,
++        https: false,
++      );
++      final restored = decodeExternalController(encodeExternalController(settings));
++      expect(restored.port, 9191);
++      expect(restored.secret, settings.secret);
++      expect(restored.panel, ExternalPanel.yacd);
++      expect(restored.https, isFalse);
++    });
++
++    test('repairs invalid saved values without enabling an empty secret', () {
++      for (final raw in [null, '', 'broken', '[]', '{"port":70000,"secret":" "}']) {
++        final settings = decodeExternalController(raw);
++        expect(settings.address, '127.0.0.1:9090');
++        expect(settings.secret.length, greaterThanOrEqualTo(43));
++        expect(settings.panel, ExternalPanel.zashboard);
++        expect(settings.https, isTrue);
++      }
++    });
++
++    test('generated secrets are independent and URL safe', () {
++      final secrets = List.generate(32, (_) => generateControllerSecret());
++      expect(secrets.toSet().length, secrets.length);
++      expect(secrets.every(RegExp(r'^[A-Za-z0-9_\-=]{43,}$').hasMatch), isTrue);
++    });
++
++    test('Zashboard and MetaCubeXD keep credentials in fragments', () {
++      for (final panel in [ExternalPanel.zashboard, ExternalPanel.metacubexd]) {
++        const secret = 'test-only +/&?#';
++        final uri = externalPanelUri(
++          ExternalControllerSettings(port: 9191, secret: secret, panel: panel),
++        );
++        expect(uri.queryParameters, isNot(contains('secret')));
++        final params = Uri.splitQueryString(uri.fragment.split('?').last);
++        expect(params['secret'], secret);
++        expect(params['hostname'], '127.0.0.1');
++        expect(params['port'], '9191');
++        expect(params['http'], '1');
++        if (panel == ExternalPanel.zashboard) {
++          expect(uri.host, '127.0.0.1');
++          expect(uri.path, '/ui/');
++        } else {
++          expect(uri.host, 'd.metacubex.one');
++          expect(uri.scheme, 'https');
++        }
++      }
++    });
++
++    test('Yacd never sends the controller secret in a remote URL', () {
++      final uri = externalPanelUri(
++        const ExternalControllerSettings(secret: 'test-only-secret', panel: ExternalPanel.yacd),
++      );
++      expect(uri.host, 'yacd.metacubex.one');
++      expect(uri.queryParameters['hostname'], 'http://127.0.0.1');
++      expect(uri.toString(), isNot(contains('test-only-secret')));
++      expect(uri.queryParameters, isNot(contains('secret')));
++    });
++
++    test('controller configuration overrides unsafe subscription endpoints', () {
++      final config = <String, dynamic>{
++        'external-controller': '0.0.0.0:9090',
++        'external-controller-tls': ':9443',
++        'external-controller-unix': '/tmp/controller.sock',
++        'external-controller-pipe': 'controller',
++        'secret': '',
++        'external-ui-url': 'https://example.com/ui.zip',
++        'external-controller-cors': {'allow-origins': ['*']},
++      };
++      const settings = ExternalControllerSettings(port: 9191, secret: 'test-only-secret');
++      applyExternalControllerSettings(config, settings, enabled: true, uiPath: '/app/ui');
++      expect(config['external-controller'], '127.0.0.1:9191');
++      expect(config['secret'], settings.secret);
++      expect(config['external-ui'], '/app/ui');
++      expect(config['external-ui-url'], '');
++      expect(config['external-controller-tls'], '');
++      expect(config['external-controller-unix'], '');
++      expect(config['external-controller-pipe'], '');
++      final cors = config['external-controller-cors'] as Map;
++      expect(cors['allow-origins'], isNot(contains('*')));
++      expect(cors['allow-origins'], contains('https://d.metacubex.one'));
++      expect(cors['allow-origins'], isNot(contains('http://d.metacubex.one')));
++
++      applyExternalControllerSettings(config, settings, enabled: false, uiPath: '/app/ui');
++      expect(config['external-controller'], '');
++      expect(config['external-ui'], '');
++    });
++
++    test('bundled Zashboard includes an entry and no unsafe paths', () async {
++      final archive = ZipDecoder().decodeBytes(
++        await File('assets/data/zash.zip').readAsBytes(),
++        verify: true,
++      );
++      expect(archive.files.any((file) => file.name == 'index.html'), isTrue);
++      expect(archive.files.any((file) => file.name == 'THIRD_PARTY_NOTICES.md'), isTrue);
++      for (final file in archive.files) {
++        expect(file.name.startsWith('/'), isFalse);
++        expect(file.name.split('/'), isNot(contains('..')));
++      }
++    });
 +  });
 +}
 diff --git a/test/common/favorite_proxies_test.dart b/test/common/favorite_proxies_test.dart
@@ -12630,6 +13863,37 @@ index 0000000..8450312
 +    expect(findTopLevelKeyLine(['proxies-x: 1'], 'proxies'), isNull);
 +  });
 +}
+diff --git a/test/core/protocol_contract_test.dart b/test/core/protocol_contract_test.dart
+index b431ae0..ed18eb2 100644
+--- a/test/core/protocol_contract_test.dart
++++ b/test/core/protocol_contract_test.dart
+@@ -125,6 +125,26 @@ class _EmptyConfigCoreHandler extends _RecordingCoreHandler {
+ }
+ 
+ void main() {
++  test('hot updates do not recreate the authenticated controller', () async {
++    final handler = _RecordingCoreHandler();
++    await handler.updateConfig(UpdateParams.fromJson({
++      'tun': {'enable': false},
++      'mixed-port': 7890,
++      'allow-lan': false,
++      'find-process-mode': 'off',
++      'mode': 'rule',
++      'log-level': 'info',
++      'ipv6': false,
++      'tcp-concurrent': true,
++      'external-controller': '127.0.0.1:9090',
++      'unified-delay': true,
++    }));
++    final arguments = handler.calls[CoreMethod.updateConfig] as Map;
++    expect(arguments, isNot(contains('external-controller')));
++    expect(arguments['mixed-port'], 7890);
++    expect(arguments['tun'], isA<Map>());
++  });
++
+   test('method call keeps structured arguments', () async {
+     final fixture =
+         json.decode(
 diff --git a/test/models/node_test.dart b/test/models/node_test.dart
 new file mode 100644
 index 0000000..8523c51
@@ -12937,11 +14201,13 @@ index 0000000..e57e83f
 +}
 diff --git a/test/views/settings_search_test.dart b/test/views/settings_search_test.dart
 new file mode 100644
-index 0000000..58db701
+index 0000000..e906a0f
 --- /dev/null
 +++ b/test/views/settings_search_test.dart
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,59 @@
 +import 'package:fl_clash/views/settings_search.dart';
++import 'package:fl_clash/l10n/l10n.dart';
++import 'package:fl_clash/widgets/settings_focus.dart';
 +import 'package:flutter/widgets.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +
@@ -12955,6 +14221,21 @@ index 0000000..58db701
 +}
 +
 +void main() {
++  testWidgets('panel search results target the selected controller panel', (
++    tester,
++  ) async {
++    final l = await AppLocalizations.load(const Locale('en'));
++    final entries = buildSettingsSearchEntries(l);
++    await tester.pumpWidget(const SizedBox());
++    final context = tester.element(find.byType(SizedBox));
++    for (final panel in ['Zashboard', 'MetaCubeXD', 'Yacd']) {
++      final result = filterSettingsEntries(entries, panel).single;
++      final page = result.pageBuilder(context);
++      expect(page, isA<SettingsFocus>());
++      expect((page as SettingsFocus).title, panel);
++    }
++  });
++
 +  final entries = [
 +    _e('主题', desc: '设置应用主题'),
 +    _e('网络', path: '高级配置'),
@@ -12981,5 +14262,216 @@ index 0000000..58db701
 +  test('matches path and description, case-insensitive, dedupes', () {
 +    expect(filterSettingsEntries(entries, '高级').map((e) => e.title), ['网络']);
 +    expect(filterSettingsEntries(entries, 'HOSTS').length, 1);
++  });
++}
+diff --git a/test/widgets/dashboard_config_shortcuts_test.dart b/test/widgets/dashboard_config_shortcuts_test.dart
+new file mode 100644
+index 0000000..6f2a664
+--- /dev/null
++++ b/test/widgets/dashboard_config_shortcuts_test.dart
+@@ -0,0 +1,86 @@
++import 'package:fl_clash/l10n/l10n.dart';
++import 'package:fl_clash/views/dashboard/widgets/config_shortcuts.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++Widget _app({
++  required List<int> taps,
++  double width = 320,
++  double scale = 1,
++  Brightness brightness = Brightness.light,
++}) {
++  return MaterialApp(
++    localizationsDelegates: const [AppLocalizations.delegate],
++    locale: const Locale('en'),
++    theme: ThemeData(colorSchemeSeed: Colors.blue, brightness: brightness),
++    home: Scaffold(
++      body: SingleChildScrollView(
++        child: Center(
++          child: SizedBox(
++            width: width,
++            child: MediaQuery(
++              data: MediaQueryData(textScaler: TextScaler.linear(scale)),
++              child: DashboardConfigShortcuts(
++                onProfiles: () => taps[0]++,
++                onConfig: () => taps[1]++,
++                onController: () => taps[2]++,
++                onLayout: () => taps[3]++,
++              ),
++            ),
++          ),
++        ),
++      ),
++    ),
++  );
++}
++
++void main() {
++  testWidgets('configuration shortcuts invoke their own destinations', (
++    tester,
++  ) async {
++    final taps = [0, 0, 0, 0];
++    await tester.pumpWidget(_app(taps: taps));
++    await tester.pumpAndSettle();
++    final icons = [
++      Icons.folder_outlined,
++      Icons.tune,
++      Icons.dashboard_outlined,
++      Icons.grid_view,
++    ];
++    for (var index = 0; index < icons.length; index++) {
++      await tester.tap(find.byIcon(icons[index]));
++      await tester.pump();
++      expect(taps[index], 1);
++      expect(taps.fold<int>(0, (sum, count) => sum + count), index + 1);
++    }
++    expect(tester.takeException(), isNull);
++  });
++
++  for (final brightness in Brightness.values) {
++    testWidgets('shortcuts wrap without overflow in ${brightness.name} mode', (
++      tester,
++    ) async {
++      for (final width in [288.0, 600.0]) {
++        for (final scale in [1.0, 2.0]) {
++          await tester.pumpWidget(
++            _app(
++              taps: [0, 0, 0, 0],
++              width: width,
++              scale: scale,
++              brightness: brightness,
++            ),
++          );
++          await tester.pumpAndSettle();
++          expect(find.byType(FilledButton), findsNWidgets(4));
++          for (final button in find.byType(FilledButton).evaluate()) {
++            expect(
++              tester.getSize(find.byWidget(button.widget)).height,
++              greaterThanOrEqualTo(48),
++            );
++          }
++          expect(tester.takeException(), isNull);
++        }
++      }
++    });
++  }
++}
+diff --git a/test/widgets/settings_focus_test.dart b/test/widgets/settings_focus_test.dart
+new file mode 100644
+index 0000000..3e7a2de
+--- /dev/null
++++ b/test/widgets/settings_focus_test.dart
+@@ -0,0 +1,113 @@
++import 'package:fl_clash/widgets/list.dart';
++import 'package:fl_clash/widgets/settings_focus.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++Widget _page({bool focused = true}) {
++  final list = generateListView([
++    for (var i = 0; i < 40; i++)
++      ListItem(title: Text('Setting $i'), minTileHeight: 80),
++  ]);
++  return Scaffold(
++    body: focused ? SettingsFocus(title: 'Setting 30', child: list) : list,
++  );
++}
++
++void main() {
++  testWidgets('search target scrolls into view and highlight fades', (
++    tester,
++  ) async {
++    await tester.pumpWidget(MaterialApp(home: _page()));
++    await tester.pumpAndSettle();
++
++    final target = find.byType(SettingsFocusTarget);
++    expect(target, findsOneWidget);
++    expect(find.text('Setting 30').hitTestable(), findsOneWidget);
++    final animation = find.descendant(
++      of: target,
++      matching: find.byType(AnimatedContainer),
++    );
++    BoxDecoration decoration() =>
++        tester.widget<AnimatedContainer>(animation).foregroundDecoration!
++            as BoxDecoration;
++    expect(decoration().color!.a, greaterThan(0));
++
++    await tester.pump(const Duration(seconds: 2));
++    await tester.pumpAndSettle();
++    expect(decoration().color!.a, 0);
++    expect(find.text('Setting 30').hitTestable(), findsOneWidget);
++  });
++
++  testWidgets('normal settings list stays lazy without a search target', (
++    tester,
++  ) async {
++    await tester.pumpWidget(MaterialApp(home: _page(focused: false)));
++    expect(find.byType(SettingsFocusTarget), findsNothing);
++    expect(find.text('Setting 30'), findsNothing);
++  });
++
++  testWidgets('reduced motion reveals the target without animated scrolling', (
++    tester,
++  ) async {
++    await tester.pumpWidget(
++      MaterialApp(
++        builder: (context, child) => MediaQuery(
++          data: MediaQuery.of(context).copyWith(disableAnimations: true),
++          child: child!,
++        ),
++        home: _page(),
++      ),
++    );
++    await tester.pump();
++    expect(find.text('Setting 30').hitTestable(), findsOneWidget);
++    final animation = tester.widget<AnimatedContainer>(
++      find.descendant(
++        of: find.byType(SettingsFocusTarget),
++        matching: find.byType(AnimatedContainer),
++      ),
++    );
++    expect(animation.duration, Duration.zero);
++    await tester.pump(const Duration(seconds: 3));
++    await tester.pumpAndSettle();
++  });
++
++  testWidgets('disposing during reveal or highlight cancels pending work', (
++    tester,
++  ) async {
++    await tester.pumpWidget(MaterialApp(home: _page()));
++    await tester.pump(const Duration(milliseconds: 100));
++    await tester.pumpWidget(const SizedBox());
++    await tester.pump(const Duration(seconds: 3));
++    expect(tester.takeException(), isNull);
++
++    await tester.pumpWidget(MaterialApp(home: _page()));
++    await tester.pumpAndSettle();
++    await tester.pumpWidget(const SizedBox());
++    await tester.pump(const Duration(seconds: 3));
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets('search reveal waits for the destination route transition', (
++    tester,
++  ) async {
++    await tester.pumpWidget(
++      MaterialApp(
++        home: Builder(
++          builder: (context) => Scaffold(
++            body: TextButton(
++              onPressed: () => Navigator.of(context).push(
++                MaterialPageRoute<void>(builder: (_) => _page()),
++              ),
++              child: const Text('Open'),
++            ),
++          ),
++        ),
++      ),
++    );
++    await tester.tap(find.text('Open'));
++    await tester.pumpAndSettle();
++    expect(find.text('Setting 30').hitTestable(), findsOneWidget);
++    await tester.pump(const Duration(seconds: 3));
++    await tester.pumpAndSettle();
 +  });
 +}
