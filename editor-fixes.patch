@@ -8074,24 +8074,10 @@ index 529e20c..5642962 100644
          supportRemoteDownload: true,
          onSave: (context, title, content) {
 diff --git a/lib/views/dashboard/dashboard.dart b/lib/views/dashboard/dashboard.dart
-index 28b6706..f5b136b 100644
+index 28b6706..ff54108 100644
 --- a/lib/views/dashboard/dashboard.dart
 +++ b/lib/views/dashboard/dashboard.dart
-@@ -5,10 +5,13 @@ import 'package:fl_clash/common/common.dart';
- import 'package:fl_clash/core/core.dart';
- import 'package:fl_clash/enum/enum.dart';
- import 'package:fl_clash/providers/providers.dart';
-+import 'package:fl_clash/views/config/config.dart';
-+import 'package:fl_clash/views/config/external_controller.dart';
- import 'package:fl_clash/widgets/widgets.dart';
- import 'package:flutter/material.dart';
- import 'package:flutter_riverpod/flutter_riverpod.dart';
- 
-+import 'widgets/config_shortcuts.dart';
- import 'widgets/core_status_button.dart';
- import 'widgets/start_button.dart';
- 
-@@ -58,6 +61,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+@@ -58,6 +58,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
              return child!;
            },
            child: IconButton(
@@ -8099,7 +8085,7 @@ index 28b6706..f5b136b 100644
              onPressed: () {
                _showAddWidgetsModal();
              },
-@@ -68,11 +72,13 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+@@ -68,11 +69,13 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
          child: isEdit
              ? IconButton(
                  key: const ValueKey(true),
@@ -8113,7 +8099,7 @@ index 28b6706..f5b136b 100644
                  icon: const Icon(Icons.edit, key: ValueKey('edit-icon')),
                  onPressed: _handleEnterEdit,
                ),
-@@ -181,6 +187,9 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+@@ -181,6 +184,9 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
            .map((item) => item.widget),
      ];
      WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -8123,48 +8109,9 @@ index 28b6706..f5b136b 100644
        _addedWidgetsNotifier.value = DashboardWidget.values
            .where(
              (item) =>
-@@ -209,7 +218,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
-                       max(4 * ((constraints.maxWidth / 280).ceil()), 8),
-                       _maxCrossAxisCount,
-                     );
--                    return isEdit
-+                    final grid = isEdit
-                         ? BackLayerScope(
-                             onBack: _handleExitEdit,
-                             child: SuperGrid(
-@@ -229,6 +238,29 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
-                             mainAxisSpacing: spacing,
-                             children: children,
-                           );
-+                    return Column(
-+                      crossAxisAlignment: CrossAxisAlignment.stretch,
-+                      children: [
-+                        if (!isEdit) ...[
-+                          DashboardConfigShortcuts(
-+                            onProfiles: () => ref
-+                                .read(currentPageLabelProvider.notifier)
-+                                .toPage(PageLabel.profiles),
-+                            onConfig: () => BaseNavigator.push(
-+                              context,
-+                              const ConfigView(),
-+                            ),
-+                            onController: () => BaseNavigator.push(
-+                              context,
-+                              const ExternalControllerView(),
-+                            ),
-+                            onLayout: _handleEnterEdit,
-+                          ),
-+                          SizedBox(height: spacing),
-+                        ],
-+                        grid,
-+                      ],
-+                    );
-                   },
-                 ),
-               ),
 diff --git a/lib/views/dashboard/widgets/add_profile.dart b/lib/views/dashboard/widgets/add_profile.dart
 new file mode 100644
-index 0000000..ef677f8
+index 0000000..b815108
 --- /dev/null
 +++ b/lib/views/dashboard/widgets/add_profile.dart
 @@ -0,0 +1,138 @@
@@ -8277,25 +8224,25 @@ index 0000000..ef677f8
 +              ),
 +              _QuickAction(
 +                tooltip: appLocalizations.qrcode,
-+                icon: Icons.qr_code_sharp,
++                icon: Icons.qr_code_scanner_rounded,
 +                tone: 0,
 +                onTap: () => _handleScan(context),
 +              ),
 +              _QuickAction(
 +                tooltip: appLocalizations.clipboardImport,
-+                icon: Icons.content_paste_sharp,
++                icon: Icons.content_paste_rounded,
 +                tone: 1,
 +                onTap: _handleClipboard,
 +              ),
 +              _QuickAction(
 +                tooltip: appLocalizations.file,
-+                icon: Icons.upload_file_sharp,
++                icon: Icons.upload_file_rounded,
 +                tone: 2,
 +                onTap: _handleFile,
 +              ),
 +              _QuickAction(
 +                tooltip: appLocalizations.url,
-+                icon: Icons.cloud_download_sharp,
++                icon: Icons.link_rounded,
 +                tone: 0,
 +                onTap: showImportProfileUrlDialog,
 +              ),
@@ -8303,61 +8250,6 @@ index 0000000..ef677f8
 +          ),
 +        ),
 +      ),
-+    );
-+  }
-+}
-diff --git a/lib/views/dashboard/widgets/config_shortcuts.dart b/lib/views/dashboard/widgets/config_shortcuts.dart
-new file mode 100644
-index 0000000..b528a6c
---- /dev/null
-+++ b/lib/views/dashboard/widgets/config_shortcuts.dart
-@@ -0,0 +1,49 @@
-+import 'package:fl_clash/common/common.dart';
-+import 'package:flutter/material.dart';
-+
-+class DashboardConfigShortcuts extends StatelessWidget {
-+  final VoidCallback onProfiles;
-+  final VoidCallback onConfig;
-+  final VoidCallback onController;
-+  final VoidCallback onLayout;
-+
-+  const DashboardConfigShortcuts({
-+    super.key,
-+    required this.onProfiles,
-+    required this.onConfig,
-+    required this.onController,
-+    required this.onLayout,
-+  });
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final l = context.appLocalizations;
-+    final shortcuts = [
-+      (l.profiles, Icons.folder_outlined, onProfiles),
-+      (l.basicConfig, Icons.tune, onConfig),
-+      (l.externalController, Icons.dashboard_outlined, onController),
-+      (l.layout, Icons.grid_view, onLayout),
-+    ];
-+    return Wrap(
-+      spacing: 8,
-+      runSpacing: 8,
-+      children: [
-+        for (final (label, icon, onPressed) in shortcuts)
-+          FilledButton.tonalIcon(
-+            onPressed: onPressed,
-+            style: FilledButton.styleFrom(
-+              minimumSize: const Size(48, 48),
-+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-+              backgroundColor: context.colorScheme.surfaceContainerHigh,
-+              foregroundColor: context.colorScheme.onSurfaceVariant,
-+              shape: RoundedRectangleBorder(
-+                borderRadius: BorderRadius.circular(18),
-+              ),
-+            ),
-+            icon: Icon(icon, size: 20),
-+            label: Text(label),
-+          ),
-+      ],
 +    );
 +  }
 +}
@@ -14263,98 +14155,6 @@ index 0000000..e906a0f
 +    expect(filterSettingsEntries(entries, '高级').map((e) => e.title), ['网络']);
 +    expect(filterSettingsEntries(entries, 'HOSTS').length, 1);
 +  });
-+}
-diff --git a/test/widgets/dashboard_config_shortcuts_test.dart b/test/widgets/dashboard_config_shortcuts_test.dart
-new file mode 100644
-index 0000000..6f2a664
---- /dev/null
-+++ b/test/widgets/dashboard_config_shortcuts_test.dart
-@@ -0,0 +1,86 @@
-+import 'package:fl_clash/l10n/l10n.dart';
-+import 'package:fl_clash/views/dashboard/widgets/config_shortcuts.dart';
-+import 'package:flutter/material.dart';
-+import 'package:flutter_test/flutter_test.dart';
-+
-+Widget _app({
-+  required List<int> taps,
-+  double width = 320,
-+  double scale = 1,
-+  Brightness brightness = Brightness.light,
-+}) {
-+  return MaterialApp(
-+    localizationsDelegates: const [AppLocalizations.delegate],
-+    locale: const Locale('en'),
-+    theme: ThemeData(colorSchemeSeed: Colors.blue, brightness: brightness),
-+    home: Scaffold(
-+      body: SingleChildScrollView(
-+        child: Center(
-+          child: SizedBox(
-+            width: width,
-+            child: MediaQuery(
-+              data: MediaQueryData(textScaler: TextScaler.linear(scale)),
-+              child: DashboardConfigShortcuts(
-+                onProfiles: () => taps[0]++,
-+                onConfig: () => taps[1]++,
-+                onController: () => taps[2]++,
-+                onLayout: () => taps[3]++,
-+              ),
-+            ),
-+          ),
-+        ),
-+      ),
-+    ),
-+  );
-+}
-+
-+void main() {
-+  testWidgets('configuration shortcuts invoke their own destinations', (
-+    tester,
-+  ) async {
-+    final taps = [0, 0, 0, 0];
-+    await tester.pumpWidget(_app(taps: taps));
-+    await tester.pumpAndSettle();
-+    final icons = [
-+      Icons.folder_outlined,
-+      Icons.tune,
-+      Icons.dashboard_outlined,
-+      Icons.grid_view,
-+    ];
-+    for (var index = 0; index < icons.length; index++) {
-+      await tester.tap(find.byIcon(icons[index]));
-+      await tester.pump();
-+      expect(taps[index], 1);
-+      expect(taps.fold<int>(0, (sum, count) => sum + count), index + 1);
-+    }
-+    expect(tester.takeException(), isNull);
-+  });
-+
-+  for (final brightness in Brightness.values) {
-+    testWidgets('shortcuts wrap without overflow in ${brightness.name} mode', (
-+      tester,
-+    ) async {
-+      for (final width in [288.0, 600.0]) {
-+        for (final scale in [1.0, 2.0]) {
-+          await tester.pumpWidget(
-+            _app(
-+              taps: [0, 0, 0, 0],
-+              width: width,
-+              scale: scale,
-+              brightness: brightness,
-+            ),
-+          );
-+          await tester.pumpAndSettle();
-+          expect(find.byType(FilledButton), findsNWidgets(4));
-+          for (final button in find.byType(FilledButton).evaluate()) {
-+            expect(
-+              tester.getSize(find.byWidget(button.widget)).height,
-+              greaterThanOrEqualTo(48),
-+            );
-+          }
-+          expect(tester.takeException(), isNull);
-+        }
-+      }
-+    });
-+  }
 +}
 diff --git a/test/widgets/settings_focus_test.dart b/test/widgets/settings_focus_test.dart
 new file mode 100644

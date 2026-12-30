@@ -86,7 +86,6 @@
     "lib/views/config/scripts.dart",
     "lib/views/dashboard/dashboard.dart",
     "lib/views/dashboard/widgets/add_profile.dart",
-    "lib/views/dashboard/widgets/config_shortcuts.dart",
     "lib/views/dashboard/widgets/current_profile.dart",
     "lib/views/dashboard/widgets/favorite_proxies.dart",
     "lib/views/dashboard/widgets/widgets.dart",
@@ -126,29 +125,24 @@
     "test/models/node_test.dart",
     "test/providers/filter_groups_test.dart",
     "test/views/settings_search_test.dart",
-    "test/widgets/dashboard_config_shortcuts_test.dart",
     "test/widgets/settings_focus_test.dart"
   ],
   "features": [
     {
       "id": "dashboard-config-layout",
-      "title": "仪表盘配置图标、快捷入口与卡片布局",
+      "title": "仪表盘添加配置图标与卡片布局",
       "markers": [
         {
           "file": "lib/views/dashboard/dashboard.dart",
-          "text": "DashboardConfigShortcuts("
+          "text": "tooltip: context.appLocalizations.layout,"
         },
         {
-          "file": "lib/views/dashboard/widgets/config_shortcuts.dart",
-          "text": "class DashboardConfigShortcuts extends StatelessWidget"
+          "file": "lib/views/dashboard/widgets/add_profile.dart",
+          "text": "Icons.qr_code_scanner_rounded"
         },
         {
           "file": "lib/views/dashboard/widgets/current_profile.dart",
           "text": "Icons.description_outlined"
-        },
-        {
-          "file": "test/widgets/dashboard_config_shortcuts_test.dart",
-          "text": "configuration shortcuts invoke their own destinations"
         }
       ]
     },
